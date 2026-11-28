@@ -138,7 +138,7 @@ export const noPathWeight = (shared: Row[]): number => {
 }
 export const rootWeight = (options: Array<{ root: string; path?: Path }>, root: string, w: number): number =>
   options.some((o) => o.root === root && noRoute(o)) ? w : 1
-export type RootMeta = { role?: string; demandCount?: number; remSteps?: number }
+export type RootMeta = { role?: string; category?: string; demandCount?: number; remSteps?: number }
 export const sliceHopsOf = (shared: Row[]): number => {
   const n = shared.filter((r) => r.role === OWNER && r.shape === STALL_RULE).sort((a, b) => a.seq - b.seq).at(-1)?.slice_hops
   return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1
@@ -161,17 +161,20 @@ export const rootPriorityWeight = (
   const idsFactor = pHat + sigma
   const meta = rootMetas?.get(root)
   const askerBoost = meta?.role === "person" ? 4 : 1
-  const demandMass = 1 + Math.log1p(Math.max(0, meta?.demandCount ?? 0))
+  const demandMass = 1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))
+  const activeRoots = new Set(options.map((o) => o.root))
+  const hasNonSelfCheck = rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check")
+  const diversityFactor = meta?.category === "self_check" && hasNonSelfCheck ? 0.5 : 1
   const itsMoves = options.flatMap((o, idx) => (o.root === root ? [movePosts[idx]] : [])).filter((p): p is Post => p !== undefined)
   const bestMoveP = itsMoves.length > 0
     ? Math.max(...itsMoves.map((p) => (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5)))
     : pHat
   const rem = Math.max(0, Math.min(6, meta?.remSteps ?? 0))
   const reachPotential = Math.pow(Math.max(0.25, bestMoveP), rem)
-  return Math.max(1e-2, baseW * askerBoost * idsFactor * demandMass * reachPotential)
+  return Math.max(1e-2, baseW * askerBoost * diversityFactor * idsFactor * demandMass * reachPotential)
 }
 
-export type RootLease = { root: string; remaining: number; seenPersonMaxSeq: number }
+export type RootLease = { root: string; remaining: number; ticksUsed?: number; seenPersonMaxSeq: number }
 export const nextLeaseState = (
   prev: RootLease | undefined,
   roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>,
@@ -181,24 +184,40 @@ export const nextLeaseState = (
 ): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === "person").map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now))
+  const leasedEntry = prev === undefined ? undefined : roots.find(({ root }) => root.id === prev.root)
+  const wantedFalse = leasedEntry !== undefined && leasedEntry.rows
+    .filter((r) => r.shape === "change_wanted" && (r.root === undefined || String(r.root) === leasedEntry.root.id))
+    .sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
   const valid = prev !== undefined &&
     prev.remaining > 0 &&
+    (prev.ticksUsed ?? 0) < sliceHops * 2 &&
     sliceHops > 1 &&
     personMaxSeq <= prev.seenPersonMaxSeq &&
     !anyOverdue &&
+    !wantedFalse &&
     options.some((o) => o.root === prev.root && o.cand.kind !== WAIT_FOR)
   return { ...(valid ? { activeLease: prev.root } : {}), seenPersonMaxSeq: personMaxSeq }
 }
 
 const SCALE = 2 ** 30
+const postMean = (p: Post): number => p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5
+const logicalMoveKey = (o: { cand?: Cand }, j: number): string => {
+  const c = o.cand
+  if (c?.kind === PRODUCE && typeof c.pointer?.via_ref === "string") {
+    const scopeCall = typeof (c.pointer as { scope?: { call?: unknown } }).scope?.call === "string"
+      ? String((c.pointer as { scope: { call: string } }).scope.call)
+      : ""
+    return `produce:${String(c.pointer.type ?? "")}:${String(c.pointer.variant ?? "")}:${scopeCall}`
+  }
+  return `idx:${j}`
+}
 /**
- * Which option to take: a root first (honoring active continuity lease, else weighted by IDS x demand x reachability
- * when root posteriors/meta are given, falling back identically to uniform/no-path weights when omitted), then a move
- * within it by its posterior. Both from the seed the selection records, so the choice can be replayed.
+ * Which option to take: a root first (honoring active continuity lease, else weighted by IDS x demand x diversity x
+ * reachability), then two-stage draw within it (logical move by best channel posterior -> channel within winning move).
  */
 export const choose = (
   seed: number,
-  options: Array<{ root: string; path?: Path }>,
+  options: Array<{ root: string; path?: Path; cand?: Cand }>,
   posts: Post[],
   w = 1,
   rootPosts?: Map<string, Post>,
@@ -216,7 +235,25 @@ export const choose = (
     root = roots.find((_, j) => (x -= weights[j]) < 0) ?? roots[roots.length - 1]
   }
   const its = options.flatMap((o, j) => (o.root === root ? [j] : []))
-  return its[draw(seed, its.map((j) => posts[j]))]
+  const byMove = new Map<string, number[]>()
+  for (const j of its) {
+    const k = logicalMoveKey(options[j]!, j)
+    const g = byMove.get(k)
+    if (g) g.push(j)
+    else byMove.set(k, [j])
+  }
+  const groups = [...byMove.values()]
+  if (groups.length === its.length) {
+    return its[draw(seed, its.map((j) => posts[j]))]
+  }
+  const repPosts = groups.map((g) => g.reduce((best, j) => {
+    const mj = postMean(posts[j]), mb = postMean(posts[best])
+    if (mj !== mb) return mj > mb ? j : best
+    return (posts[j].alpha + posts[j].beta) < (posts[best].alpha + posts[best].beta) ? j : best
+  }, g[0]))
+  const winningGroup = groups[draw(seed, repPosts.map((j) => posts[j]))]!
+  if (winningGroup.length === 1) return winningGroup[0]!
+  return winningGroup[draw((seed ^ 0x9e3779b9) >>> 0, winningGroup.map((j) => posts[j]))]
 }
 
 // A records that does not know roots answers its single episode as a list: worked as one root, its first row.
@@ -568,7 +605,12 @@ export const chain = async (): Promise<void> => {
       const remSteps = optPath !== undefined && "calls" in optPath
         ? Math.max(0, optPath.calls.length - optPath.next.length)
         : optPath !== undefined && "broken" in optPath ? 6 : 2
-      rootMetas.set(root.id, { role: String(root.role), demandCount, remSteps })
+      rootMetas.set(root.id, {
+        role: String(root.role),
+        ...(typeof root.category === "string" ? { category: root.category } : {}),
+        demandCount,
+        remSteps,
+      })
     }
     const sliceHops = sliceHopsOf(shared)
     const leaseState = nextLeaseState(lease, roots, options, sliceHops, now)
@@ -580,10 +622,7 @@ export const chain = async (): Promise<void> => {
     }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease })
     const { cand: a, pool, skipped } = options[i]
     const chosenRoot = options[i].root
-    const remLease = leaseState.activeLease === chosenRoot ? (lease!.remaining - 1) : (sliceHops - 1)
-    lease = sliceHops > 1 && remLease > 0 && a.kind !== WAIT_FOR
-      ? { root: chosenRoot, remaining: remLease, seenPersonMaxSeq: leaseState.seenPersonMaxSeq }
-      : undefined
+    const sameLease = leaseState.activeLease === chosenRoot
     const sel = await writeRow(row)
     await recordSkipped(pool, skipped, sel)
     // No selection_ref on a stall row: the tick's selection is another root's move, and records reads a walk failure's
@@ -591,6 +630,11 @@ export const chain = async (): Promise<void> => {
     for (const row of tickStalls(shared, roots, options, held, Number(sel.seq), now)) await writeRow(row)
     // A produce is also shown what its request has done (acts.ts): a row recomputed from the pool, written on change.
     const fact = a.kind === PRODUCE ? await factOf(options[i], writeRow, sel.id) : undefined
-    await execute(a, sel, [...pool.map((r) => r.id), ...(fact !== undefined && !pool.some((r) => r.id === fact) ? [fact] : [])])
+    const execRes = await execute(a, sel, [...pool.map((r) => r.id), ...(fact !== undefined && !pool.some((r) => r.id === fact) ? [fact] : [])])
+    const remLease = execRes.transientCalleeFailure ? (sameLease ? lease!.remaining : sliceHops) : (sameLease ? lease!.remaining - 1 : sliceHops - 1)
+    const ticksUsed = sameLease ? (lease!.ticksUsed ?? 0) + 1 : 1
+    lease = sliceHops > 1 && remLease > 0 && ticksUsed < sliceHops * 2 && a.kind !== WAIT_FOR
+      ? { root: chosenRoot, remaining: remLease, ticksUsed, seenPersonMaxSeq: leaseState.seenPersonMaxSeq }
+      : undefined
   }
 }

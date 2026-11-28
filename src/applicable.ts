@@ -31,12 +31,12 @@ const informs = (r: Row): boolean => r.shape === HOP && r.phase === ENDED && (r.
 
 const base = { pointer: {}, calls: [] as Inner[], t: "" }
 
-/** A template not run because it calls shapes nothing serves or not yet allowed, or a request whose call is not yet
- * allowed (of: "request"): the loop records it (calls.ts recordSkipped). */
+/** A template not run because it calls shapes nothing serves or not yet allowed, a request whose call is not yet
+ * allowed (of: "request"), or a produce gated by requires (of: "produce"): the loop records it (calls.ts recordSkipped). */
 // unbound: a template's placeholders this request cannot fill (the skip says them as unserved reasons too).
 // against_refs: the rows a skip's reasons compared (the latest rows of a needed shape that did not meet a requirement), so
 // a producer shown the skip can be shown them too (described fits a shown skip's rows ahead of the walk's hops).
-export type Skipped = { id: string; unserved: string[]; of?: "request"; unbound?: string[]; against_refs?: string[] }
+export type Skipped = { id: string; unserved: string[]; of?: "request" | "produce"; unbound?: string[]; against_refs?: string[] }
 
 /** What a root's moves leave out that choices() must know across roots: a deadline that has already passed. And
  * what records says of the root (awaits: false when no one awaits an answer on it; dues: the at of each of its
@@ -194,10 +194,21 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return undefined
   }
+  const maxAgeSpec = (v: unknown): number | undefined => {
+    const raw = typeof v === "object" && v !== null ? (v as { "x-max-age-s"?: unknown })["x-max-age-s"] : undefined
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+  }
+  const parseTs = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" ? Date.parse(v) : Number.NaN
   // whether one field of a row meets one where value: every reader of a where reads it here
   const fieldMeets = (r: Row, k: string, v: unknown, pointer: Record<string, unknown> | undefined): boolean => {
     const spec = outsideSpec(v)
     if (spec !== undefined) return coveredBy(r, k, spec) === undefined
+    const ageS = maxAgeSpec(v)
+    if (ageS !== undefined) {
+      const ts = parseTs(r[k])
+      return Number.isFinite(ts) && now - ts <= ageS * 1000
+    }
     const want = boundValue(v, pointer)
     if (want === null) return r[k] === undefined || r[k] === null
     return want !== undefined && JSON.stringify(r[k]) === JSON.stringify(want)
@@ -334,6 +345,14 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       if (spec !== undefined) {
         const hit = coveredBy(x, k, spec)
         if (hit !== undefined) return [[`${k}: ${val(hit[0])} is under ${spec.shape}'s ${val(hit[1])}`, x.id]]
+        continue
+      }
+      const ageS = maxAgeSpec(v)
+      if (ageS !== undefined) {
+        const ts = parseTs(x[k])
+        if (!Number.isFinite(ts) || now - ts > ageS * 1000) {
+          return [[`${k}: ${x[k] === undefined ? `${String(q.needs)} names none` : `older than ${ageS} s (${val(x[k])})`}`, x.id]]
+        }
         continue
       }
       const toCall = typeof v === "object" && v !== null && "x-pointer" in v
@@ -815,7 +834,22 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       .reduce((m, x) => Math.max(m, x.seq), 0)
     return headNow - Math.max(last, r.seq) >= Number(r.every_rows)
   }
-  const offerable = (s: Row): boolean => pacedOnly.has(String(s.target)) ? producedDue(String(s.target)) : !pending(s) && judgeable(s)
+  const newsAfterCw = newestCw !== undefined && pool.some((r) =>
+    r.seq > newestCw.seq && r.role !== WALK && r.role !== DESCRIBED && note.shared?.has(r.id) !== true)
+  const cleanWantedFalse = suppressGapLandRoute && !newsAfterCw
+  const offerable = (s: Row): boolean => {
+    const target = String(s.target)
+    if (cleanWantedFalse && target === REQUEST && variant(s) === "gap") return false
+    const okState = pacedOnly.has(target) ? producedDue(target) : !pending(s) && judgeable(s)
+    if (!okState) return false
+    const why = unmet(target)
+    if (why.length > 0) {
+      const behind = refsOfReasons(why)
+      skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) })
+      return false
+    }
+    return true
+  }
 
   const produce = await Promise.all(ready.filter(offerable).map(async (s) => {
     const target = String(s.target)
@@ -991,8 +1025,13 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }
   const frontierRow = frontierBefore(Number.POSITIVE_INFINITY)
   const asked = new Set(call.flat().map((c) => c.id))
-  const routed = (type: string): boolean => note.path === undefined || !("calls" in note.path) || note.path.calls.includes(type)
-  const chained = frontierRow === undefined || declined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {})
+  const consumes = declaredConsumes() ?? {}
+  const consumesReachedAnswer = (type: string): boolean =>
+    note.path !== undefined && "calls" in note.path && typeof answers[note.path.call] === "string" &&
+    (consumes[type] ?? []).some((e) => e.shape === answers[note.path!.call])
+  const routed = (type: string): boolean =>
+    note.path === undefined || !("calls" in note.path) || note.path.calls.includes(type) || consumesReachedAnswer(type)
+  const chained = frontierRow === undefined || declined ? [] : await Promise.all(Object.entries(consumes)
     .filter(([type]) => routed(type)).sort(([a], [b]) => a.localeCompare(b))
     .map(async ([type, list]): Promise<Cand[]> => {
       const id = [CALL, type].join("/")
@@ -1318,7 +1357,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
 
   // A call on no route is offered all the same, marked, for the producer and the grades to read: no route is no reason
   // to hold a root.
-  const offRoute = (c: Cand): Cand => route === undefined || c.kind !== CALL || ("calls" in route && route.calls.includes(String(c.pointer.type)))
+  const offRoute = (c: Cand): Cand => route === undefined || c.kind !== CALL || ("calls" in route && (route.calls.includes(String(c.pointer.type)) || consumesReachedAnswer(String(c.pointer.type))))
     ? c : { ...c, off_path: true }
   return [...produce.flat(), ...call.flat().map(offRoute), ...chained.flat().map(offRoute), ...run, ...waitFor]
 }

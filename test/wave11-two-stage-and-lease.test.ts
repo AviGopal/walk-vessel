@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import type { Seen, Skipped } from "../src/applicable"
+import type { RootLease, RootMeta } from "../src/loop"
+import type { Cand, Row } from "../src/calls"
+
+let seq = 0
+const row = (shape: string, role: string, rest: Record<string, unknown> = {}, id?: string): Row & { role: string } => {
+  seq += 1
+  return {
+    shape,
+    id: id ?? `${shape}-${seq}`,
+    seq,
+    role,
+    t: new Date(1_700_000_000_000 + seq * 1000).toISOString(),
+    ...rest,
+  } as Row & { role: string }
+}
+
+describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_recheck route, two-stage draw & lease", () => {
+  const realFetch = globalThis.fetch
+  const keys = ["WALK_VESSEL_ID", "WALK_PORT", "DISCOVERY_URL", "WALK_ENDPOINT", "METABOB_API_KEY"] as const
+  const prevEnv = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+  let applicable: typeof import("../src/applicable").applicable
+  let choose: typeof import("../src/loop").choose
+  let nextLeaseState: typeof import("../src/loop").nextLeaseState
+  let rootPriorityWeight: typeof import("../src/loop").rootPriorityWeight
+  let forgetDeclaredInputs: typeof import("../src/calls").forgetDeclaredInputs
+  let shapeAnswers: typeof import("../src/calls").shapeAnswers
+  let recordSkipped: typeof import("../src/calls").recordSkipped
+  let postedWrites: Array<Record<string, unknown>> = []
+
+  beforeAll(async () => {
+    Object.assign(process.env, {
+      WALK_VESSEL_ID: "walk-test",
+      WALK_PORT: "1",
+      DISCOVERY_URL: "http://discovery.test",
+      WALK_ENDPOINT: "http://walk.test",
+      METABOB_API_KEY: "test-node-key",
+    })
+    ;({ applicable } = await import("../src/applicable"))
+    ;({ choose, nextLeaseState, rootPriorityWeight } = await import("../src/loop"))
+    ;({ forgetDeclaredInputs, shapeAnswers, recordSkipped } = await import("../src/calls"))
+  })
+
+  beforeEach(() => {
+    postedWrites = []
+    Object.assign(process.env, {
+      WALK_VESSEL_ID: "walk-test",
+      WALK_PORT: "1",
+      DISCOVERY_URL: "http://discovery.test",
+      WALK_ENDPOINT: "http://walk.test",
+      METABOB_API_KEY: "test-node-key",
+    })
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const b = JSON.parse(String(init?.body ?? "{}")) as { pointer?: { type?: string; row?: Record<string, unknown> } }
+      const t = b?.pointer?.type
+      if (t === "record_write") {
+        const r = { id: `w-${postedWrites.length + 1}`, seq: postedWrites.length + 1, ...(b.pointer?.row ?? {}) }
+        postedWrites.push(r)
+        return Response.json(r)
+      }
+      if (t === "vesselCapability") {
+        return Response.json({ content: { vessels: [{ vesselId: "v1", endpoint: "http://v1.test" }] } })
+      }
+      if (t === "shapeDescriptions") {
+        return Response.json({
+          shape_answers: { git_land: "gitLand", gap_recheck: "gapObservation" },
+          shape_inputs: {
+            git_land: { required: ["cwd"], properties: { cwd: { type: "string" } } },
+            gap_recheck: { required: ["call_id"], properties: { call_id: { type: "string" } } },
+          },
+          shape_consumes: {
+            gap_recheck: [{ shape: "gitLand", binds: { call_id: "call_id" } }],
+          },
+        })
+      }
+      return Response.json({ ok: true })
+    }) as typeof fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = realFetch
+    forgetDeclaredInputs()
+  })
+
+  afterAll(() => {
+    globalThis.fetch = realFetch
+    forgetDeclaredInputs()
+    for (const k of keys) {
+      if (prevEnv[k] === undefined) delete process.env[k]
+      else process.env[k] = prevEnv[k]
+    }
+  })
+
+  test("[MUST-FAIL] requires + x-max-age-s gates produce activity_template on fresh keeps_up: true stability row", async () => {
+    forgetDeclaredInputs()
+    await shapeAnswers()
+    const now = Date.parse("2026-11-28T12:00:00Z")
+    const freshT = new Date(now - 600_000).toISOString() // 600s old (< 7200s)
+    const staleT = new Date(now - 9000_000).toISOString() // 9000s old (> 7200s)
+    const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
+    const tplSchema = row("shape_schema", "owner", {
+      target: "activity_template",
+      inputs: [{ shape: "outcome", where: { r: 1 }, latest_by: "shape" }],
+      schema: { type: "object" },
+    })
+    const reqStab = row("requires", "owner", {
+      for: "activity_template",
+      needs: "stability",
+      where: { keeps_up: true, window_end_t: { "x-max-age-s": 7200 } },
+      latest_by: "shape",
+    })
+    const ask = row("world_changed", "person", { what: "do x" })
+    const outOk = row("outcome", "person", { r: 1, root: ask.id, input_refs: [ask.id] })
+    const basePool = [ch, tplSchema, reqStab, ask, outOk]
+
+    // 1. Fresh + keeps_up: true -> activity_template offered
+    const stFresh = row("stability", "records", { keeps_up: true, window_end_t: freshT })
+    const cFresh = await applicable([...basePool, stFresh], [], now, { root: ask.id }, {})
+    expect(cFresh.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(true)
+
+    // 2. keeps_up: false -> held
+    const stFalse = row("stability", "records", { keeps_up: false, window_end_t: freshT })
+    const skFalse: any[] = []
+    const cFalse = await applicable([...basePool, stFalse], skFalse, now, { root: ask.id }, {})
+    expect(cFalse.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(false)
+    expect(skFalse.some((s) => s.id === "activity_template")).toBe(true)
+
+    // 3. Stale window_end_t (> 7200s) -> held even when keeps_up: true
+    const stStale = row("stability", "records", { keeps_up: true, window_end_t: staleT })
+    const skStale: Skipped[] = []
+    const cStale = await applicable([...basePool, stStale], skStale, now, { root: ask.id }, {})
+    expect(cStale.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(false)
+    expect(skStale.some((s) => s.id === "activity_template" && s.of === "produce")).toBe(true)
+
+    // 4. Numeric epoch-ms window_end_t works identically (fresh -> offered, stale -> held) and recordSkipped writes produce_target cleanly
+    const stFreshNum = row("stability", "records", { keeps_up: true, window_end_t: now - 600_000 })
+    const cFreshNum = await applicable([...basePool, stFreshNum], [], now, { root: ask.id }, {})
+    expect(cFreshNum.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(true)
+
+    const stStaleNum = row("stability", "records", { keeps_up: true, window_end_t: now - 9000_000 })
+    const skNum: Skipped[] = []
+    await applicable([...basePool, stStaleNum], skNum, now, { root: ask.id }, {})
+    const sel = row("selection", "walk", { arm: "treated", cell: "c", root: ask.id })
+    await recordSkipped([], [...skNum, ...skNum], sel)
+    expect(postedWrites.length).toBe(1) // deduplicated duplicate target in one call
+    expect(postedWrites[0]?.produce_target).toBe("activity_template")
+    expect(postedWrites[0]?.template_ref).toBeUndefined()
+    expect(postedWrites[0]?.input_refs).toEqual([sel.id])
+  })
+
+  test("[MUST-FAIL] clean zero-LLM stop on gap roots after wanted: false and on-route gap_recheck chaining after gitLand", async () => {
+    forgetDeclaredInputs()
+    const answers = await shapeAnswers()
+    const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
+    const reqGapSchema = row("shape_schema", "owner", { target: "request", variant: "gap", inputs: ["gap"], schema: { type: "object" } })
+    const cwSchema = row("shape_schema", "owner", { target: "change_wanted", variant: "unscoped", inputs: ["gap"], schema: { type: "object" } })
+    const credGap = row("credits", "owner", { target: "gap", by_call: "git_land" })
+    const reqLand = row("requires", "owner", { for: "git_land", needs: "gap", where: { status: "open" }, latest_by: "gap_id" })
+    const reqRecheckLand = row("requires", "owner", { for: "gap_recheck", needs: "gitLand", where: { call_id: { "x-pointer": "call_id" } }, latest_by: "call_id", group: "landed" })
+    const gap = row("gap", "detector", { gap_id: "g-route", status: "open", repo: "demo" })
+    const cwFalse = row("change_wanted", "described", { wanted: false, root: gap.id, input_refs: [gap.id] })
+
+    // 1. wanted: false suppresses produce/request/gap
+    const cStopped = await applicable([ch, reqGapSchema, cwSchema, credGap, reqLand, gap, cwFalse], [], Date.now(), { root: gap.id }, answers)
+    expect(cStopped.some((c) => c.id.startsWith("produce/request/gap/"))).toBe(false)
+
+    // 2. gitLand frontier after wanted: true chains call/gap_recheck ON-ROUTE (no off_path: true)
+    const cwTrue = row("change_wanted", "described", { wanted: true, repo: "demo", root: gap.id, input_refs: [gap.id] })
+    const landAns = row("gitLand", "walk", { call_id: "c-land-9", repo: "demo", head: "a".repeat(40), root: gap.id, input_refs: [gap.id] })
+    const seen: Seen = { root: gap.id }
+    const cRecheck = await applicable([ch, reqGapSchema, cwSchema, credGap, reqLand, reqRecheckLand, gap, cwTrue, landAns], [], Date.now(), seen, answers)
+    const rc = cRecheck.find((c) => c.id === "call/gap_recheck")
+    expect(rc).toBeDefined()
+    expect(rc!.off_path).toBeUndefined()
+  })
+
+  test("[MUST-FAIL] two-stage choose() prevents multi-channel dilution across identical logical moves", () => {
+    const chCand = (ch: string): Cand => ({
+      id: `produce/request/gap/${ch}`, kind: "produce", pointer: { type: "request", variant: "gap", via_ref: ch }, calls: [], t: "",
+    })
+    const callCand = (name: string): Cand => ({
+      id: `call/${name}`, kind: "call", pointer: { type: name }, calls: [], t: "",
+    })
+    // Logical move A replicated across 5 equal channels; logical move B is 1 unique call. With identical posteriors,
+    // two-stage (move -> channel) gives A ~50% vs B ~50%, NOT 5/6 = 83% for A!
+    const options = [
+      ...["c1", "c2", "c3", "c4", "c5"].map((ch) => ({ root: "r1", cand: chCand(ch) })),
+      { root: "r1", cand: callCand("git_diff") },
+    ]
+    const posts = options.map(() => ({ alpha: 2, beta: 2 }))
+    let moveACount = 0
+    for (let s = 1; s <= 400; s++) {
+      const idx = choose(s * 977 + 13, options, posts)
+      if (idx < 5) moveACount++
+    }
+    const share = moveACount / 400
+    expect(share).toBeGreaterThan(0.35)
+    expect(share).toBeLessThan(0.65)
+  })
+
+  test("[MUST-FAIL] rootPriorityWeight diversifies self_check when non-self_check roots exist and nextLeaseState drops on wanted: false", () => {
+    const movePosts = [{ alpha: 2, beta: 2 }, { alpha: 2, beta: 2 }]
+    const opts = [{ root: "r-sc" }, { root: "r-op" }]
+    const rPosts = new Map([["r-sc", { alpha: 2, beta: 2 }], ["r-op", { alpha: 2, beta: 2 }]])
+    const rMetas = new Map<string, RootMeta>([
+      ["r-sc", { role: "detector", category: "self_check", demandCount: 100, remSteps: 2 }],
+      ["r-op", { role: "detector", category: "walk_failure", demandCount: 10, remSteps: 2 }],
+    ])
+    const wSc = rootPriorityWeight(opts, movePosts, "r-sc", 1, rPosts, rMetas)
+    const wOp = rootPriorityWeight(opts, movePosts, "r-op", 1, rPosts, rMetas)
+    expect(wSc).toBeLessThan(wOp)
+
+    // wanted: false invalidates active RootLease immediately; normal open root preserves lease below ticksUsed < sliceHops*2.
+    const rGap = row("gap", "detector", { gap_id: "g-lease", status: "open" })
+    const cwFalse = row("change_wanted", "described", { wanted: false, root: rGap.id })
+    const lease: RootLease = { root: rGap.id, remaining: 5, ticksUsed: 3, seenPersonMaxSeq: 0 }
+    const sDropped = nextLeaseState(lease, [{ root: rGap, rows: [rGap, cwFalse] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
+    expect(sDropped.activeLease).toBeUndefined()
+
+    const sActive = nextLeaseState(lease, [{ root: rGap, rows: [rGap] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
+    expect(sActive.activeLease).toBe(rGap.id)
+
+    // Hard cap at ticksUsed >= sliceHops * 2 preempts even when remaining > 0
+    const sCapped = nextLeaseState({ root: rGap.id, remaining: 5, ticksUsed: 16, seenPersonMaxSeq: 0 }, [{ root: rGap, rows: [rGap] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
+    expect(sCapped.activeLease).toBeUndefined()
+
+    // Non-active arm root in rootMetas must NOT falsely trigger hasNonSelfCheck=true for active self_check roots
+    const scMetas = new Map<string, RootMeta>([
+      ["r-sc", { role: "detector", category: "self_check", demandCount: 1, remSteps: 2 }],
+      ["arm-1", { role: "owner", demandCount: 0, remSteps: 2 }],
+    ])
+    const wScAlone = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), scMetas)
+    const wScNoArm = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), new Map([["r-sc", { role: "detector", category: "self_check", demandCount: 1, remSteps: 2 }]]))
+    expect(wScAlone).toBe(wScNoArm)
+  })
+})

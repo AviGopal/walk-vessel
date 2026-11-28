@@ -37,7 +37,7 @@ export type Cand = {
   rhythm?: true
 }
 /** pool: the ids of every row the move had, handed to the call that needs them (a produce, a run) and never stored. */
-type Runner = (c: Cand, sel: Row, pool: string[]) => Promise<void>
+type Runner = (c: Cand, sel: Row, pool: string[]) => Promise<{ transientCalleeFailure?: boolean } | void>
 
 export const STARTED = "started"
 export const ENDED = "ended"
@@ -284,7 +284,7 @@ export const stop = async (): Promise<void> => {
     writeRow({ shape: FAILURE, call_id: callId, selection_ref: sel.id, status: 0, body: STOPPED, input_refs: [sel.id] })))
 }
 
-const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, callId: string, args?: { args: unknown; bound: Source[] }): Promise<{ ok: boolean; row?: Row; body?: unknown }> => {
+const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, callId: string, args?: { args: unknown; bound: Source[] }): Promise<{ ok: boolean; row?: Row; body?: unknown; transientCalleeFailure?: boolean }> => {
   const refs = [sel.id]
   await writeRow({
     shape: HOP, call_id: callId, phase: STARTED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), input_refs: refs,
@@ -399,7 +399,8 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
         ...(resolved.length > 0 ? { seq_resolved: resolved } : {}),
         ...(Object.keys(spend).length > 0 ? { spend } : {}),
       })
-      return { ok: false }
+      const transientCalleeFailure = r.status === 0 || r.status === 408 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504 || unserved !== undefined
+      return { ok: false, ...(transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
     }
     // The call has ended well: nothing in what follows may unsettle it. A lookup that throws (discovery restarting) means
     // no note and no row, never a failure row with no ended hop for a call whose clone, commit or landing happened.
@@ -413,6 +414,7 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
     if (stopping) return { ok: false }
     return {
       ok: false,
+      transientCalleeFailure: true,
       row: await writeRow({ shape: FAILURE, call_id: callId, selection_ref: sel.id, status: 0, body: String(e), input_refs: refs }),
     }
   }
@@ -432,13 +434,15 @@ const lessTransport = (p: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(p).filter(([k]) => !TRANSPORT.has(k)))
 
 const callRunner: Runner = async (c, sel) => {
-  await once(sel, CALL, { ...lessTransport(c.pointer), selection_ref: sel.id }, crypto.randomUUID())
+  const r = await once(sel, CALL, { ...lessTransport(c.pointer), selection_ref: sel.id }, crypto.randomUUID())
+  return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined
 }
 
 const produceRunner: Runner = async (c, sel, pool) => {
   const callId = crypto.randomUUID()
   const pointer = { ...c.pointer, input_refs: pool, selection_ref: sel.id, call_id: callId }
-  await once(sel, PRODUCE, pointer, callId)
+  const r = await once(sel, PRODUCE, pointer, callId)
+  return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined
 }
 
 // The wait names the walk (episode), as its reads do: records ends it on a detector's row it shows one of this walk's
@@ -461,7 +465,7 @@ const execTemplate = async (
   pool: string[],
   children: Record<string, ChildTemplate> | undefined,
   depth: number,
-): Promise<{ ok: boolean; output?: unknown }> => {
+): Promise<{ ok: boolean; output?: unknown; transientCalleeFailure?: boolean }> => {
   let lastOutput: unknown
   for (const inner of calls) {
     const callId = crypto.randomUUID()
@@ -498,7 +502,7 @@ const execTemplate = async (
         calls: [],
       }
       const sub = await execTemplate(child.calls, childScope, ref, sel, pool, children, depth + 1)
-      if (!sub.ok) return { ok: false }
+      if (!sub.ok) return { ok: false, ...(sub.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
       await writeRow({
         shape: HOP, call_id: callId, phase: ENDED, kind: RUN, selection_ref: sel.id,
         pointer_type: ACTIVITY_TEMPLATE, template_ref: ref, output: bounded(sub.output, HOP_OUTPUT_MAX), input_refs: [sel.id],
@@ -508,7 +512,7 @@ const execTemplate = async (
     } else {
       const pointer = { ...args, type: inner.shape, input_refs: pool, selection_ref: sel.id, call_id: callId }
       const res = await once(sel, RUN, pointer, callId, { args, bound: b.sources })
-      if (!res.ok) return { ok: false }
+      if (!res.ok) return { ok: false, ...(res.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
       scope.calls.push({ output: res.body, call_id: callId })
       lastOutput = res.body
     }
@@ -518,7 +522,8 @@ const execTemplate = async (
 
 const runRunner: Runner = async (c, sel, pool) => {
   const scope: Scope = { sig: { in: c.inputs ?? [] }, calls: [] }
-  await execTemplate(c.calls, scope, c.id.slice(RUN.length + 1), sel, pool, c.children, 0)
+  const r = await execTemplate(c.calls, scope, c.id.slice(RUN.length + 1), sel, pool, c.children, 0)
+  return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined
 }
 
 const RUNNERS = new Map<string, Runner>([
@@ -542,34 +547,42 @@ const why = (unserved: unknown): string => JSON.stringify([unserved].flat().map(
 export const recordSkipped = async (pool: Row[], skipped: Skipped[], sel: Row | undefined, root?: string): Promise<number> => {
   const latest = new Map<string, Row>()
   for (const r of pool.filter((x) => x.shape === FAILURE && x.kind === "skip").sort((a, b) => a.seq - b.seq)) {
-    latest.set(String(r.template_ref ?? r.request_ref), r)
+    latest.set(String(r.template_ref ?? r.request_ref ?? r.produce_target), r)
   }
-  const told = skipped.filter((x) => latest.get(x.id) === undefined || why(latest.get(x.id)?.unserved) !== why(x.unserved))
-  for (const t of told) {
+  let wrote = 0
+  for (const t of skipped) {
+    if (latest.get(t.id) !== undefined && why(latest.get(t.id)?.unserved) === why(t.unserved)) continue
+    latest.set(t.id, { shape: FAILURE, kind: "skip", unserved: t.unserved } as unknown as Row)
     const which = t.of === "request"
       // What is needed and how to make it come first: the walk keeps the start of a failure, so a long name or id never
       // pushes the reason out of what the producer is shown.
       ? { request_ref: t.id, body: `${t.unserved.join("; ")}: request ${t.id} cannot be called yet` }
-      : { template_ref: t.id, body: `${t.unserved.join("; ")}: template ${t.id} cannot run` }
+      : t.of === "produce"
+        ? { produce_target: t.id, body: `${t.unserved.join("; ")}: produce ${t.id} cannot run yet` }
+        : { template_ref: t.id, body: `${t.unserved.join("; ")}: template ${t.id} cannot run` }
     // unbound: the template's placeholders this request cannot fill, which records counts against the template's
     // writer (once per request, template and placeholder), since the plan, not the run, is what failed.
     // against_refs: the rows the skip's reasons compared, named so a producer shown this skip can be shown them
-    const about = sel !== undefined ? { selection_ref: sel.id, input_refs: [sel.id, t.id] } : { input_refs: [String(root), t.id] }
+    const refs = t.of === "produce"
+      ? (sel !== undefined ? [sel.id] : root !== undefined ? [root] : [])
+      : (sel !== undefined ? [sel.id, t.id] : [String(root), t.id])
+    const about = sel !== undefined ? { selection_ref: sel.id, input_refs: refs } : { input_refs: refs }
     await writeRow({ shape: FAILURE, kind: "skip", unserved: t.unserved, ...which, ...(t.unbound ? { unbound: t.unbound } : {}),
       ...(t.against_refs ? { against_refs: t.against_refs } : {}), ...about })
+    wrote++
   }
-  return told.length
+  return wrote
 }
 
-export const execute = async (c: Cand, sel: Row, pool: string[] = []): Promise<void> => {
+export const execute = async (c: Cand, sel: Row, pool: string[] = []): Promise<{ transientCalleeFailure?: boolean }> => {
   // A candidate of a kind the walk has no runner for never reaches another vessel, so its failure is the walk's own,
   // marked as such (kind unrunnable), not a callee's answer.
   if (!RUNNERS.has(c.kind)) {
     await writeRow({
       shape: FAILURE, kind: "unrunnable", call_id: crypto.randomUUID(), selection_ref: sel.id, status: 400, body: c.kind, input_refs: [sel.id],
     })
-    return
+    return {}
   }
   const runner = RUNNERS.get(c.kind) as Runner
-  await runner(c, sel, pool)
+  return (await runner(c, sel, pool)) ?? {}
 }
