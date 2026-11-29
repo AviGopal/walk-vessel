@@ -16,7 +16,7 @@ describe("a root with no move", () => {
   const other = { root: { shape: "gap", id: "g2", seq: 11, role: "detector" }, rows: [] }
 
   test("[MUST-FAIL] N rows after its newest with no move, one stall row naming the root; it blames no one and closes nothing", () => {
-    const rows = stalls([rule(20)], [open, other], [{ root: "g2" }], 60)
+    const rows = stalls([rule(20)], [open, other], [{ root: "g2" }], 60, 0)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ shape: "failure", kind: "stall", root: "g1", rows: 20, since_seq: 40, input_refs: ["g1"] })
     // no status (never a call's failure), no r (never a grade), no lapse: it is the walk's own word, as a skip is; and
@@ -25,19 +25,19 @@ describe("a root with no move", () => {
   })
 
   test("[MUST-FAIL] fewer than N rows, a root with a move, a retired, absent, zero or other writer's rule: no row", () => {
-    expect(stalls([rule(20)], [open], [], 59)).toEqual([])
-    expect(stalls([rule(20)], [open], [{ root: "g1" }], 99)).toEqual([])
-    expect(stalls([rule(20, { retired: true })], [open], [], 99)).toEqual([])
-    expect(stalls([], [open], [], 99)).toEqual([])
-    expect(stalls([rule(0)], [open], [], 99)).toEqual([]) // a count of none is no rule: nothing is said
-    expect(stalls([{ ...rule(20), role: "described" }], [open], [], 99)).toEqual([]) // only the owner's rule
+    expect(stalls([rule(20)], [open], [], 59, 0)).toEqual([])
+    expect(stalls([rule(20)], [open], [{ root: "g1" }], 99, 0)).toEqual([])
+    expect(stalls([rule(20, { retired: true })], [open], [], 99, 0)).toEqual([])
+    expect(stalls([], [open], [], 99, 0)).toEqual([])
+    expect(stalls([rule(0)], [open], [], 99, 0)).toEqual([]) // a count of none is no rule: nothing is said
+    expect(stalls([{ ...rule(20), role: "described" }], [open], [], 99, 0)).toEqual([]) // only the owner's rule
   })
 
   test("[MUST-FAIL] the count runs from the root's newest row; once said, an unchanged root is not said again", () => {
-    expect(stalls([rule(20)], [{ root: open.root, rows: [] }], [], 35)).toMatchObject([{ since_seq: 10 }]) // the root alone
+    expect(stalls([rule(20)], [{ root: open.root, rows: [] }], [], 35, 0)).toMatchObject([{ since_seq: 10 }]) // the root alone
     const sat = { root: open.root, rows: [...open.rows, { shape: "failure", id: "st1", seq: 100, role: "walk", kind: "stall" }] }
-    expect(stalls([rule(20)], [sat], [], 119)).toEqual([])
-    expect(stalls([rule(20)], [sat], [], 120)).toEqual([])
+    expect(stalls([rule(20)], [sat], [], 119, 0)).toEqual([])
+    expect(stalls([rule(20)], [sat], [], 120, 0)).toEqual([])
   })
 })
 
@@ -56,7 +56,7 @@ describe("a root with no move is said once per change", () => {
     const got: Array<Record<string, unknown>> = []
     let held = [...rows]
     for (let at = from; at <= to; at++) {
-      for (const w of stalls([rule], [{ root, rows: held as any }], options, at)) {
+      for (const w of stalls([rule], [{ root, rows: held as any }], options, at, 0)) {
         const r = { ...w, id: `st${at}`, seq: at, role: "walk", writer: "walk-test" }
         got.push(r)
         held = [...held, r]
@@ -131,7 +131,7 @@ describe("what the walk's own producers say in answer to a stall is not a change
     const due: Array<[number, Array<Record<string, unknown>>]> = [...later]
     for (let at = from; at <= to; at++) {
       for (const [when, rs] of due) if (when === at) held = [...held, ...rs]
-      for (const w of stalls([rule], [{ root, rows: held as any }], [], at)) {
+      for (const w of stalls([rule], [{ root, rows: held as any }], [], at, 0)) {
         const r = { ...w, id: `st${at}`, seq: at, role: "walk", writer: "walk-test" }
         got.push(r)
         held = [...held, r]
@@ -213,6 +213,6 @@ describe("what the walk's own producers say in answer to a stall is not a change
   })
   test("a fresh root is still said the first time; a root no longer open (closed by an outcome) is not passed and is not said (guards)", () => {
     expect(run([], 11, 10 + N).map((r) => r.seq)).toEqual([10 + N])
-    expect(stalls([rule], [], [], 10 + 3 * N)).toEqual([])
+    expect(stalls([rule], [], [], 10 + 3 * N, 0)).toEqual([])
   })
 })

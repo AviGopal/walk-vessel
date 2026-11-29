@@ -17,7 +17,7 @@ describe("what a tool's failure was about", () => {
       if (pointer.type === "record_write") { written.push(pointer.row); return Response.json({ ...pointer.row, id: "r", seq: 1 }) }
       if (pointer.type === "vessel_capability") return Response.json({ content: { vessels: [] } })
       return Response.json(answer, { status })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ t: "", calls: [], ...step } as any, { shape: "selection", id: "s1", seq: 9 } as any)
     return written.find((r) => r.shape === "failure")

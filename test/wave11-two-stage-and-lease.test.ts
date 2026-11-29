@@ -76,7 +76,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
         })
       }
       return Response.json({ ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
   })
 
   afterEach(() => {

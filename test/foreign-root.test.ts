@@ -16,7 +16,7 @@ beforeAll(async () => {
   Object.assign(process.env, {
     WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test", WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "k",
   })
-  globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v", endpoint: "http://v.test" }] } })) as typeof fetch
+  globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v", endpoint: "http://v.test" }] } })) as unknown as typeof fetch
   ;({ choices, stalls } = await import("../src/loop"))
 })
 afterAll(() => { globalThis.fetch = realFetch })
@@ -101,12 +101,12 @@ describe("W4: a row made on another root is not news for this root's stall count
   const rule = { shape: "stall_rule", id: "sr", seq: 1, role: "owner", after_rows: 20 }
   test("[MUST-FAIL] B sat since its ask; A's answer joined later does not restart the count", () => {
     const late = { ...ansA, seq: 50 }
-    const rows = stalls([rule as any], [{ root: askB as any, rows: [askB, late] as any }], [], 60)
+    const rows = stalls([rule as any], [{ root: askB as any, rows: [askB, late] as any }], [], 60, 0)
     expect(rows).toEqual([{ shape: "failure", kind: "stall", root: "wB", rows: 20, since_seq: 11, input_refs: ["wB"] }])
   })
   test("[GUARD] B's own answer does restart it", () => {
     const own = made("answer", "aB", 50, "wB", "sB", ["wB"])
-    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, own] as any }], [], 60)).toEqual([])
+    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, own] as any }], [], 60, 0)).toEqual([])
   })
 })
 
@@ -143,7 +143,7 @@ describe("what stays this root's work", () => {
   test("[GUARD] a person's follow-up is news for B's stall count, as before", () => {
     const rule = { shape: "stall_rule", id: "sr", seq: 1, role: "owner", after_rows: 20 }
     const follow = { shape: "world_changed", id: "wC", seq: 50, t, role: "person", writer: "hsv", input_refs: ["wB"] }
-    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, follow] as any }], [], 60)).toEqual([])
+    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, follow] as any }], [], 60, 0)).toEqual([])
   })
   // A gap's root moves each time its detector writes the gap again; the work done under an earlier row of the episode
   // names that row as its root.
@@ -166,7 +166,7 @@ describe("what stays this root's work", () => {
   test("[GUARD] on a gap, an answer made under an earlier row of the same gap holds its stall count", () => {
     const rule = { shape: "stall_rule", id: "sr", seq: 1, role: "owner", after_rows: 20 }
     const a = made("answer", "ag", 50, "g2", "sg", ["g2"])
-    expect(stalls([rule as any], [{ root: g3 as any, rows: [g1, g2, g3, a] as any }], [], 65)).toEqual([])
+    expect(stalls([rule as any], [{ root: g3 as any, rows: [g1, g2, g3, a] as any }], [], 65, 0)).toEqual([])
   })
 })
 
@@ -193,7 +193,7 @@ describe("the same-gap reading holds only for a gap's own detector rows", () => 
     expect(ids(calls, "wB").filter((id) => id.startsWith("call/"))).toEqual([])
     const grade = await choices(shared as any, [{ root: askB as any, rows: [askB, askA2, a] as any, awaits: true }], now)
     expect(ids(grade, "wB")).not.toContain("produce/outcome/ch1")
-    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, askA2, a] as any }], [], 60).length).toBe(1)
+    expect(stalls([rule as any], [{ root: askB as any, rows: [askB, askA2, a] as any }], [], 60, 0).length).toBe(1)
   })
   test("[MUST-FAIL] two roots whose gap_id is null, or empty, are not one gap: a row made on the other is not this root's work", async () => {
     for (const none of [null, ""]) {
@@ -205,7 +205,7 @@ describe("the same-gap reading holds only for a gap's own detector rows", () => 
       expect([none, ids(calls, "wB").filter((id) => id.startsWith("call/"))]).toEqual([none, []])
       const grade = await choices(shared as any, [{ root: nB as any, rows: [nB, nA, a] as any, awaits: true }], now)
       expect([none, ids(grade, "wB").includes("produce/outcome/ch1")]).toEqual([none, false])
-      expect([none, stalls([rule as any], [{ root: nB as any, rows: [nB, nA, a] as any }], [], 60).length]).toEqual([none, 1])
+      expect([none, stalls([rule as any], [{ root: nB as any, rows: [nB, nA, a] as any }], [], 60, 0).length]).toEqual([none, 1])
     }
   })
   const gap = (id: string, seq: number, extra: Record<string, unknown> = {}) =>

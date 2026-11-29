@@ -26,7 +26,7 @@ describe("channel retirement and latest-per-channel superseding", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "node-key-for-test",
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   })
 
   const produceIds = async (pool: any[]): Promise<string[]> => {

@@ -103,7 +103,7 @@ const stub = () => {
       return Response.json({ ...pointer.row, id: `w${writes.length}`, seq: 1e9 + writes.length })
     }
     return Response.json({ content: { vessels: [{ vesselId: "v", endpoint: "http://v.test" }] } })
-  }) as typeof fetch
+  }) as unknown as typeof fetch
 }
 
 // A selection as selectionRow writes it: the fields added where an older row (d929's) lacks them.
@@ -131,7 +131,7 @@ const tick = async (shared: Row[], roots: Array<{ root: Row; rows: Row[]; awaits
   const held = { moving: new Set<string>(), still: [] as Array<{ root: string; pool: Row[]; skipped: any[] }> }
   const options = await choices(shared as any, roots as any, now, {}, arm as any, undefined, held as any)
   const at = Math.max(0, ...[...shared, ...roots.flatMap((x) => x.rows)].map((r) => Number(r.seq))) + 1
-  const stall = stalls(shared as any, roots as any, [...options, ...[...held.moving].map((root) => ({ root }))], at)
+  const stall = stalls(shared as any, roots as any, [...options, ...[...held.moving].map((root) => ({ root }))], at, now)
   const sel = { shape: "selection", id: "sel-now", seq: at } as any
   const acts: unknown[] = []
   for (const o of options) {

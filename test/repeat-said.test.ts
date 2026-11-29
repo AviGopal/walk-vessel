@@ -49,7 +49,7 @@ describe("a call that changed nothing the walk can tell apart is said", () => {
       const p = (() => { try { return JSON.parse(String(init?.body ?? "{}")).pointer ?? {} } catch { return {} } })()
       if (p.type === "record_write") { written.push(p.row); return Response.json({ ...p.row, id: `w${written.length}`, seq: 1000 + written.length }) }
       return Response.json({ content: { vessels: [{ vesselId: "v" }] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
   })
   const look = async (pool: any[]) => {
     const { applicable } = await import("../src/applicable")

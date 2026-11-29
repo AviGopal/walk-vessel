@@ -21,7 +21,7 @@ describe("a tool's refreshed clone is recorded as a row", () => {
         return Response.json({ content: { vessels: lt ? [{ vesselId: "local-tools" }] : other ? [{ vesselId: "search" }] : pointer.shape === "land_verdict" ? [{ vesselId: "records" }] : [] } })
       }
       return Response.json(answer, { status })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ t: "", calls: [], ...step } as any, { shape: "selection", id: "s1", seq: 9, root: "w1" } as any)
     return written.filter((r) => r.shape === "gitWorktree")

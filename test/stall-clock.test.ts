@@ -13,12 +13,12 @@ const was = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
 type Opt = { cand: { kind: string; id: string; pointer: Record<string, unknown> }; root: string }
 let stalls: typeof import("../src/loop").stalls
 let tickStalls: typeof import("../src/loop").tickStalls
-let choices: (shared: any[], roots: any[], now?: number, answers?: Record<string, string>, arm?: any) => Promise<Opt[]>
+let choices: (shared: any[], roots: any[], now?: number, answers?: Record<string, string>, arm?: any, head?: number, held?: any) => Promise<Opt[]>
 beforeAll(async () => {
   Object.assign(process.env, {
     WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test", WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "k",
   })
-  globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+  globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   const loop = await import("../src/loop")
   stalls = loop.stalls
   tickStalls = loop.tickStalls
@@ -158,7 +158,7 @@ describe("a wait ends by the next stall due", () => {
     const held = { moving: new Set<string>(), still: [] }
     const options = await choices(shared, roots, NOW, {}, undefined, undefined, held)
     expect(waits(options)).toEqual([["i1", NOW]])
-    const said = tickStalls(shared, roots, options, held as any, AT, NOW).map((r) => r.root)
+    const said = tickStalls(shared, roots as any, options, held as any, AT, NOW).map((r) => r.root)
     expect(said).toEqual(["g1"])
     // and the next tick, with g1 said, caps at g2's due, never at now again
     const g1 = { ...roots[1]!, rows: [...roots[1]!.rows, { shape: "failure", id: "st", seq: 105, role: "walk", kind: "stall", root: "g1", t: iso(NOW) }] }
@@ -168,8 +168,8 @@ describe("a wait ends by the next stall due", () => {
   test("[MUST-FAIL] a root choices() found moving (held.moving) is not said by the stall step, though it offers no option", () => {
     const shared = [{ ...clock(30 * MIN) }]
     const roots = [still("g1", 45 * MIN)]
-    expect(tickStalls(shared, roots, [], { moving: new Set(["g1"]), still: [] } as any, AT, NOW)).toEqual([])
-    expect(tickStalls(shared, roots, [], { moving: new Set<string>(), still: [] } as any, AT, NOW).map((r) => r.root)).toEqual(["g1"])
+    expect(tickStalls(shared, roots as any, [], { moving: new Set(["g1"]), still: [] } as any, AT, NOW)).toEqual([])
+    expect(tickStalls(shared, roots as any, [], { moving: new Set<string>(), still: [] } as any, AT, NOW).map((r) => r.root)).toEqual(["g1"])
   })
 
   test("[GUARD] a deadline earlier than the stall due still bounds the wait", async () => {

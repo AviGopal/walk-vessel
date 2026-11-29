@@ -51,7 +51,7 @@ beforeEach(() => {
     if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools", endpoint: "http://tools.test" }] } })
     if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: `r${sent.length}`, seq: sent.length })
     return Response.json({ ok: true })
-  }) as typeof fetch
+  }) as unknown as typeof fetch
 })
 afterEach(async () => {
   globalThis.fetch = realFetch
@@ -143,7 +143,7 @@ describe("a call that gets no answer", () => {
       paths.push(new URL(String(url)).pathname)
       if (held-- > 0) return Response.json({ error: { code: "IDENTITY_UNAVAILABLE" } }, { status: 503 })
       return Response.json({ nextHeartbeatMs: 1 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     exited = 0
     const { register } = await import("../src/heartbeat")
     await register(["x"])
@@ -155,7 +155,7 @@ describe("a call that gets no answer", () => {
     globalThis.fetch = (async () => {
       setSystemTime(new Date(Date.now() + READ_WAIT_MS + 1))
       return Response.json({ error: { code: "IDENTITY_UNAVAILABLE" } }, { status: 503 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     exited = 0
     const { register } = await import("../src/heartbeat")
     await register(["x"]).catch(() => undefined)
@@ -170,7 +170,7 @@ describe("a call that gets no answer", () => {
   ] as const) {
     test(`[GUARD] a register refused with ${what} is sent once and stops the walk: only a gate hold is asked again`, async () => {
       const paths: string[] = []
-      globalThis.fetch = (async (url: unknown) => { paths.push(new URL(String(url)).pathname); return answer() }) as typeof fetch
+      globalThis.fetch = (async (url: unknown) => { paths.push(new URL(String(url)).pathname); return answer() }) as unknown as typeof fetch
       // the stub exit throws inside post's try, where the catch would ask again as for an outage; a real exit ends the
       // process there, so the stub also spends the wait, and the catch stops at once (a second, counted exit)
       const { READ_WAIT_MS } = await import("../src/calls")

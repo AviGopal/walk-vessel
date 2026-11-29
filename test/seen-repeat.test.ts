@@ -19,7 +19,7 @@ const diff = (seq: number, tree: string, ms: number) => {
     { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "w1", a: "call/git_diff" },
     { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
     { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: out },
-    { shape: "gitDiff", id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["w1"] },
+    { id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["w1"] },
   ]
 }
 // the verdict made over the first diff: its selection (with the key of what it was handed), its ended hop, its row, ungraded
@@ -44,7 +44,7 @@ describe("a repeat does not stand in for what it repeats", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "node-key-for-test",
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   })
   const offered = async (pool: any[]): Promise<boolean> => {
     const { applicable } = await import("../src/applicable")

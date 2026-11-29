@@ -45,7 +45,7 @@ describe("an answer's clone is written before the tool's own row", () => {
         return Response.json({ content: { vessels: v } })
       }
       return Response.json(answer.body, { status: answer.status })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     execute = (await import("../src/calls")).execute as any
     applicable = (await import("../src/applicable")).applicable as any
   })

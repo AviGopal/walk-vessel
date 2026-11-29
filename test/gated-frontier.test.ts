@@ -22,7 +22,7 @@ beforeAll(async () => {
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
     const { pointer } = JSON.parse(String(init?.body ?? "{}")) as { pointer?: { type?: string } }
     return Response.json(pointer?.type === "shapeDescriptions" ? live : { content: { vessels: [{ vesselId: "v" }] } })
-  }) as typeof fetch
+  }) as unknown as typeof fetch
   applicable = (await import("../src/applicable")).applicable as never
   await (await import("../src/calls")).shapeAnswers()
   choices = (await import("../src/loop")).choices as never

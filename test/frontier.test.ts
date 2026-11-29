@@ -30,7 +30,7 @@ beforeAll(async () => {
     const { pointer } = JSON.parse(String(init?.body ?? "{}")) as { pointer?: { type?: string } }
     if (pointer?.type === "shapeDescriptions") return described === undefined ? new Response("down", { status: 503 }) : Response.json(described)
     return Response.json({ content: { vessels: [{ vesselId: "v" }] } })
-  }) as typeof fetch
+  }) as unknown as typeof fetch
   applicable = (await import("../src/applicable")).applicable as never
   calls = (await import("../src/calls")) as never
   await calls.shapeAnswers()

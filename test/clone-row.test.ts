@@ -17,7 +17,7 @@ describe("a tool's answer saying where the clone is", () => {
       // one vessel serves the tool and the row shape it names, so the row is the tool's to say
       if (pointer.type === "vessel_capability" || pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools", endpoint: "http://tools.test" }] } })
       return Response.json(answer, { status })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const step = kind === "call" ? { id: "call/git_land", kind: "call", pointer: { type: "git_land", cwd: "/c" } }
       : { id: "produce/answer/ch", kind: "produce", pointer: { type: "answer", shape: "answer", via_ref: "ch" } }

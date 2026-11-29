@@ -89,7 +89,7 @@ beforeAll(() => {
     if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools", endpoint: "http://tools.test" }] } })
     if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: `r${sent.length}`, seq: sent.length })
     return Response.json({ ok: true })
-  }) as typeof fetch
+  }) as unknown as typeof fetch
 })
 afterAll(() => { globalThis.fetch = realFetch })
 afterEach(async () => { (await import("../src/calls")).forgetDeclaredInputs(); declares = INPUTS; sent.length = 0 })

@@ -31,7 +31,7 @@ describe("a request asked for one call the root's newest row meets in part", () 
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, unknown> }
       if (pointer.type === "shapeDescriptions") return Response.json({ content: { ...LIVE.content, shape_inputs: declares ?? LIVE.content.shape_inputs } })
       return Response.json({ content: { vessels: served.has(String(pointer.shape)) ? [{ vesselId: "v", endpoint: "http://v.test" }] : [] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable as any
     calls = (await import("../src/calls")) as any
   })

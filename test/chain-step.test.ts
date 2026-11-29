@@ -42,7 +42,7 @@ describe("the next step a call is declared to take from the root's newest made r
         return Response.json({ content: { ...rest, shape_inputs: declares ?? LIVE.content.shape_inputs, ...(consumes ? { shape_consumes: consumes } : {}) } })
       }
       return Response.json({ content: { vessels: served.has(String(pointer.shape)) ? [{ vesselId: "v", endpoint: "http://v.test" }] : [] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable as any
     calls = (await import("../src/calls")) as any
   })

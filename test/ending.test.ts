@@ -17,7 +17,7 @@ describe("how a refused produce's answer ended", () => {
       if (pointer.type === "record_write") { written.push(pointer.row); return Response.json({ ...pointer.row, id: "r", seq: 1 }) }
       if (pointer.type === "vessel_capability") return Response.json({ content: { vessels: [] } })
       return Response.json(answer, { status })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const produce = { id: "produce/answer/ch", kind: "produce", pointer: { type: "answer", shape: "answer", via_ref: "ch" } }
     await execute({ t: "", calls: [], ...produce } as any, { shape: "selection", id: "s1", seq: 9 } as any)

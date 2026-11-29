@@ -16,7 +16,7 @@ describe("the owner's rhythm", () => {
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, unknown> }
       return Response.json({ content: { vessels: served.has(String(pointer.shape)) ? [{ vesselId: "tools", endpoint: "http://tools.test" }] : [] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable
     choices = (await import("../src/loop")).choices
   })

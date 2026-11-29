@@ -19,7 +19,7 @@ describe("unscheduled run route-gating and sameAnswered dedup", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "node-key-for-test",
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "tools" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "tools" }] } })) as unknown as typeof fetch
   })
 
   const evalPool = async (pool: any[], note: Record<string, unknown>, answers: Record<string, string> = {}) => {

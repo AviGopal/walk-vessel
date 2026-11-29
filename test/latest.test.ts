@@ -26,7 +26,7 @@ describe("the clone's newest tree", () => {
     globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, unknown> }
       return Response.json({ content: { vessels: served.has(String(pointer.shape)) ? [{ vesselId: "v", endpoint: "http://v.test" }] : [] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable as any
   })
   afterAll(() => { globalThis.fetch = realFetch })

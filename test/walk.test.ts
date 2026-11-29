@@ -54,7 +54,7 @@ describe("choosing among roots", () => {
 describe("candidates", () => {
   const served = new Set(["answer", "fileContent", "outcome", "due"])
   const asked: Array<Record<string, unknown>> = []
-  let applicable: (pool: any[]) => Promise<Array<{ id: string; kind: string; pointer: Record<string, unknown> }>>
+  let applicable: (pool: any[], skipped?: any, now?: number, opts?: any, answers?: Record<string, string>) => Promise<Array<{ id: string; kind: string; pointer: Record<string, unknown> }>>
   const realFetch = globalThis.fetch
 
   afterAll(() => {
@@ -71,7 +71,7 @@ describe("candidates", () => {
       asked.push(pointer)
       const vessels = served.has(String(pointer.shape)) ? [{ vesselId: "producer-x", endpoint: "http://producer.test" }] : []
       return Response.json({ content: { vessels } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable
   })
 
@@ -346,7 +346,7 @@ describe("candidates", () => {
     const rowFor = (n: number) => {
       const pool = Array.from({ length: n }, (_, k) => ({ shape: "hop", id: `h${k}`, seq: k + 1, role: "walk" }))
       const option = { cand: { id: "call/fs_read", kind: "call", pointer: {}, calls: [], t: "" }, pool: [ask, ...pool], context: ["asker:person"], cell: "call/fs_read|asker:person", skipped: [], root: "w1" }
-      return selectionRow("treated", [option as any], { at_seq: 1, posts: [{ cell: option.cell, alpha: 1, beta: 1 }] }, 7, 0,
+      return selectionRow("treated", [option as any], { at_seq: 1, posts: [{ cell: option.cell, alpha: 1, beta: 1 } as any] }, 7, 0,
         { episodes_ms: 0, episodes_reads: 1, choices_ms: 0, posterior_ms: 0, posterior_reads: 1, draw_ms: 0, cands: 1, cells: 1 })
     }
     const small = rowFor(10)
@@ -722,7 +722,7 @@ describe("candidates", () => {
         { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/git_diff" },
         { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
         { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: out },
-        { shape: "gitDiff", id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
+        { id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
       ]
     }
     const asked = { shape: "request", id: "a0", seq: 30, role: "described", pointer: { type: "git_diff" }, input_refs: ["g1", "he10"] }
@@ -746,7 +746,7 @@ describe("candidates", () => {
         { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/git_diff" },
         { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
         { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: out },
-        { shape: "gitDiff", id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
+        { id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
       ]
     }
     expect(await go([...base, key, ...bare(10, "a.ts"), asked, ...bare(40, "b.ts")])).toBe(true)
@@ -770,7 +770,7 @@ describe("candidates", () => {
         { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/fs_edit" },
         { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "fs_edit", selection_ref: `sel${seq}` },
         { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: o },
-        ...(answer ? [{ shape: "fileEditResult", id: `fe${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...o, input_refs: ["g1"] }] : []),
+        ...(answer ? [{ id: `fe${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...o, input_refs: ["g1"] }] : []),
       ]
     }
     const H0 = "0".repeat(64), H1 = "1".repeat(64)
@@ -1918,7 +1918,7 @@ describe("cell context", () => {
 describe("the declared answers read", () => {
   test("[MUST-FAIL] a discovery that refuses the shapeDescriptions read leaves the walk going, with no answers", async () => {
     const realFetch = globalThis.fetch
-    globalThis.fetch = (async () => new Response("unavailable", { status: 500 })) as typeof fetch
+    globalThis.fetch = (async () => new Response("unavailable", { status: 500 })) as unknown as typeof fetch
     const exit = process.exit
     let exited = false
     process.exit = ((() => { exited = true }) as unknown) as typeof process.exit
@@ -1993,7 +1993,7 @@ describe("a template the walk will not run", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       if (pointer.type === "record_write") written.push(pointer.row)
       return Response.json({ ...pointer.row, id: "r", seq: 1 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { recordSkipped } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-3", seq: 11 } as any
     await recordSkipped([], [{ id: "t-hop", unserved: ["hop"] }], sel)
@@ -2012,7 +2012,7 @@ describe("a template the walk will not run", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       if (pointer.type === "record_write") written.push(pointer.row)
       return Response.json({ ...pointer.row, id: "r", seq: 1 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { recordSkipped } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-5", seq: 20 } as any
     const why = ["git_land (requires land_verdict)"]
@@ -2037,7 +2037,7 @@ describe("a template the walk will not run", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       if (pointer.type === "record_write") written.push(pointer.row)
       return Response.json({ ...pointer.row, id: "r", seq: 1 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { recordSkipped } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-4", seq: 13 } as any
     const old = { shape: "failure", id: "f2", seq: 10, kind: "skip", template_ref: "t1", unserved: ["outcome", "answer"] } as any
@@ -2065,7 +2065,7 @@ describe("a wait-for's row", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       if (pointer.type === "record_write") { written.push(pointer.row); return Response.json({ ...pointer.row, id: "r", seq: 1 }) }
       return Response.json(null)
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-4", seq: 12, posts_seq: 3 } as any
     await execute({ id: "wait-for", kind: "wait-for", pointer: { shapes: [], until: 1_900_000_000_000 }, calls: [], t: "" }, sel)
@@ -2094,7 +2094,7 @@ describe("a learned template's calls", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       seen.push(pointer)
       return Response.json(pointer.type === "record_write" ? { ...pointer.row, id: "r", seq: 1 } : { shape: "gitWorktree", cwd: "/x" })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-7", seq: 9, pool_refs: ["w1"] }
     await execute({ id: "call/git_worktree", kind: "call", pointer: { type: "git_worktree", repo: "super" }, t: "", calls: [] }, sel)
@@ -2113,7 +2113,7 @@ describe("a learned template's calls", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       seen.push(pointer)
       return Response.json(pointer.type === "record_write" ? { ...pointer.row, id: "r", seq: 1 } : { ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-9", seq: 9, pool_refs: ["w1"] }
     const verdict = { shape: "land_verdict", r: 1, tree: "t1", repo: "demo" }
@@ -2144,7 +2144,7 @@ describe("a learned template's calls", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       got.push(pointer)
       return Response.json(pointer.type === "record_write" ? { ...pointer.row, id: "r", seq: 1 } : { shape: "answer", id: "a1" })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-p", seq: 9, pool_refs: ["w1"] }
     await execute({ id: "produce/answer/ch1", kind: "produce", pointer: { type: "answer", shape: "answer", via_ref: "ch1" }, t: "", calls: [] }, sel, ["w1", "ch1", "he1"])
@@ -2162,7 +2162,7 @@ describe("a learned template's calls", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       sent.push(pointer)
       return Response.json(pointer.type === "record_write" ? { ...pointer.row, id: "r", seq: 1 } : { ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-1", seq: 9, pool_refs: ["w1"] } // the row keeps its root only
     await execute({ id: "run/t1", kind: "run", pointer: {}, t: "", calls: [
@@ -2189,7 +2189,7 @@ describe("a learned template's calls", () => {
       // The shape of the one error-bearing ENDED hop on a running node (2122): a forward's envelope, the error under content.
       if (pointer.type === "answer") return Response.json({ content: { error: "unauthorized", shape: "answer" }, metadata: { forwarded: true } })
       return Response.json(pointer.type === "outcome" ? { error: "provider refused" } : { ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t2", kind: "run", pointer: {}, t: "", calls: [
       { shape: "answer", pointer: { via_ref: "ch1" } },
@@ -2213,7 +2213,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "git_status") return Response.json({ shape: "gitDiff", seq: 40, writer: "walk-test", tree: "t9" })
       if (pointer.type === "fs_read") return Response.json({ shape: "request", pointer: { type: "bounded_shell" } })
       return Response.json({ shape: "answer", text: "same shape as called" })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     const sel = { shape: "selection", id: "sel-r", seq: 12, root: "w1", pool_refs: ["w1", "ch1", "x2", "x3"] }
     await execute({ id: "run/t3", kind: "run", pointer: {}, t: "", calls: [
@@ -2240,7 +2240,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
       if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools" }] } })
       return Response.json({ shape: "gitStatus", stdout: "?? x\n".repeat(60_000) })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t4", kind: "run", pointer: {}, t: "", calls: [{ shape: "git_status", pointer: {} }] },
       { shape: "selection", id: "sel-big", seq: 13, pool_refs: ["w1"] })
@@ -2263,7 +2263,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
       if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools" }] } })
       return Response.json({ shape: "fileContent", path: "src/big.ts", content: "x".repeat(120_000) })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t5", kind: "run", pointer: {}, t: "", calls: [{ shape: "fs_read", pointer: { path: "src/big.ts" } }] },
       { shape: "selection", id: "sel-big2", seq: 14, pool_refs: ["w1"], from: "q1" })
@@ -2304,7 +2304,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
       if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools" }] } })
       return Response.json({ shape: "fileContent", path: "src/big.ts", content: "x".repeat(120_000) })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t6", kind: "run", pointer: {}, t: "", calls: [{ shape: "fs_read", pointer: { path: "src/big.ts" } }] },
       { shape: "selection", id: "sel-big3", seq: 15, pool_refs: ["w1"] })
@@ -2322,7 +2322,7 @@ describe("a learned template's calls", () => {
         if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
         if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: servedBy[pointer.shape] ? [{ vesselId: servedBy[pointer.shape] }] : [] } })
         return Response.json({ shape: "gitWorktree", cwd: "/trees/c1", repo: "some-vessel", base: "b1" })
-      }) as typeof fetch
+      }) as unknown as typeof fetch
       const { execute } = await import("../src/calls")
       await execute({ id: "run/t5", kind: "run", pointer: {}, t: "", calls: [{ shape: "git_worktree", pointer: { repo: "some-vessel" } }] },
         { shape: "selection", id: "sel-wt", seq: 14, root: "w7", pool_refs: ["w7"] })
@@ -2352,7 +2352,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
       if (pointer.type === "vesselCapability") throw new Error("connection reset (discovery restarting)")
       return Response.json({ shape: "gitWorktree", cwd: "/trees/c2", repo: "some-vessel", base: "b1" })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t6", kind: "run", pointer: {}, t: "", calls: [{ shape: "git_worktree", pointer: { repo: "some-vessel" } }] },
       { shape: "selection", id: "sel-rst", seq: 15, root: "w8", pool_refs: ["w8"] })
@@ -2370,7 +2370,7 @@ describe("a learned template's calls", () => {
       if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: "r", seq: 1 })
       if (pointer.type === "answer") return Response.json({ failure: { status: 422, body: "x", refused: "schema" } }, { status: 422 })
       return Response.json({ failure: { status: 422, body: "read refused" } }, { status: 422 })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     for (const shape of ["answer", "outcome"]) {
       await execute({ id: `run/${shape}`, kind: "run", pointer: {}, t: "", calls: [{ shape, pointer: { via_ref: "ch1" } }] },
@@ -2391,7 +2391,7 @@ describe("choosing among open requests", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: NODE_KEY,
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     const shared = [
@@ -2475,7 +2475,7 @@ describe("choosing among open requests", () => {
   })
 
   test("[MUST-FAIL] one root's long first deadline does not park the walk while another root has a move", async () => {
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     const shared = [
@@ -2501,7 +2501,7 @@ describe("choosing among open requests", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: NODE_KEY,
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     const shared = [
@@ -2525,7 +2525,7 @@ describe("choosing among open requests", () => {
   })
 
   test("a request whose lapse grade is pending (graded what it saw, not closed) does not hold the other waits back (a guard)", async () => {
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     const shared = [
@@ -2549,7 +2549,7 @@ describe("choosing among open requests", () => {
   })
 
   test("[MUST-FAIL] with no move on any request, the walk waits, bounded by the next deadline ahead, rather than having none", async () => {
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     const ask = { shape: "world_changed", id: "w1", seq: 1, role: "person", t: "2026-01-01T11:00:00Z" }
@@ -2565,7 +2565,7 @@ describe("choosing among open requests", () => {
   })
 
   test("[MUST-FAIL] the walk's idle wait is about no root: it is named by the walk's arm, carries no root's rows, and learns apart from any root", async () => {
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
     const { choices } = await import("../src/loop")
     const now = Date.parse("2026-01-01T12:00:00Z")
     // a gap a detector opened, on which nothing is left to do: every root is like it, so the walk idles
@@ -2614,7 +2614,7 @@ describe("a move the walk cannot run", () => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
       if (pointer.type === "record_write") { written.push(pointer.row); return Response.json({ ...pointer.row, id: "r", seq: 1 }) }
       return Response.json(null)
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "wait-until", kind: "wait-until", pointer: {}, calls: [], t: "" }, { shape: "selection", id: "sel-u", seq: 1 } as any)
     expect(written).toHaveLength(1)

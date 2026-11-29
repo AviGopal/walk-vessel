@@ -37,7 +37,7 @@ describe("Wave 10D — root priority, lease continuity, operational gaps, sig.ou
         return Response.json({ content: { vessels: [{ vesselId: "tools", endpoint: "http://tools.test" }] } })
       }
       return Response.json({ content: { vessels: [{ vesselId: "v", endpoint: "http://v.test" }] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
   })
 
   test("[MUST-FAIL] choose prioritizes person and fertile near-landing roots over 0W/15L failing detector gaps while preserving 4-arg parity", async () => {
@@ -55,7 +55,7 @@ describe("Wave 10D — root priority, lease continuity, operational gaps, sig.ou
     // 4-arg parity untouched
     const bareShares = { loser: 0, near: 0, person: 0 }
     for (let s = 1; s <= 300; s++) {
-      const idx = choose(s, options, movePosts, 1)
+      const idx = choose(s, options as any, movePosts, 1)
       if (options[idx].root === "gap-loser") bareShares.loser++
       else if (options[idx].root === "gap-near") bareShares.near++
       else bareShares.person++
@@ -76,7 +76,7 @@ describe("Wave 10D — root priority, lease continuity, operational gaps, sig.ou
 
     let loserDraws = 0
     for (let s = 1; s <= 2000; s++) {
-      const idx = choose(s, options, movePosts, 1, rootPosts, rootMetas)
+      const idx = choose(s, options as any, movePosts, 1, rootPosts, rootMetas)
       if (options[idx].root === "gap-loser") loserDraws++
     }
     expect(loserDraws).toBeGreaterThan(0)

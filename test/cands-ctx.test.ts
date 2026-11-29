@@ -25,7 +25,7 @@ describe("a selection names every option's cell", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "node-key-for-test",
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   })
 
   test("[MUST-FAIL] each cands entry's id|ctx is the cell its posterior was asked for, on two roots with their own asker and age", async () => {

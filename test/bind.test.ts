@@ -71,7 +71,7 @@ describe("a template with placeholders", () => {
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, unknown> }
       return Response.json({ content: { vessels: served.has(String(pointer.shape)) ? [{ vesselId: "tools", endpoint: "http://tools.test" }] : [] } })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     applicable = (await import("../src/applicable")).applicable
   })
   const ask = { shape: "world_changed", id: "w1", seq: 1, role: "person" }
@@ -246,7 +246,7 @@ describe("a run's calls", () => {
       if (pointer.type === "vessel_capability") return Response.json({ content: { vessels: [] } })
       sent.push(pointer)
       return Response.json(answers[String(pointer.type)] ?? { ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     return { sent, written }
   }
   const sel = { shape: "selection", id: "sel-1", seq: 20, root: "w1" } as any

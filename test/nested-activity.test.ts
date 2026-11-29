@@ -71,7 +71,7 @@ describe("nested activity_template applicability and execution", () => {
       const fn = handlers[String(pointer.type)]
       if (fn) return fn(pointer)
       return Response.json({ ok: true })
-    }) as typeof fetch
+    }) as unknown as typeof fetch
     return { written, called }
   }
 
@@ -303,7 +303,7 @@ describe("nested activity_template applicability and execution", () => {
 
     const note: Record<string, unknown> = { root: "g1" }
     const cands = await applicable(
-      [...routedOwners, gap, childOnRoute, parentOnRoute, childOffRoute, parentOffRoute],
+      [...routedOwners, gap, childOnRoute, parentOnRoute, childOffRoute, parentOffRoute] as any,
       [],
       Date.now(),
       note,

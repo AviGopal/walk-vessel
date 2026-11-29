@@ -29,7 +29,7 @@ describe("a selection names its root's cell", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: NODE_KEY,
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   })
 
   test("[MUST-FAIL] every move on a root carries the root's cell (produce, call and run alike), and the selection row writes it", async () => {
@@ -59,7 +59,7 @@ describe("a selection names its root's cell", () => {
       const got = await choices([], [{ root: ask as any, rows: rows as any }], now, {}, arm as any)
       expect(got.map((o) => o.cand.kind)).toEqual(["wait-for"])
       expect(got[0].rootCell).toBeUndefined()
-      expect("root_cell" in selectionRow("treated", got, { at_seq: 3, posts: [{ cell: got[0].cell, alpha: 1, beta: 1 }] }, 7, 0, {} as any)).toBe(false)
+      expect("root_cell" in selectionRow("treated", got, { at_seq: 3, posts: [{ cell: got[0].cell, alpha: 1, beta: 1 } as any] }, 7, 0, {} as any)).toBe(false)
     }
   })
 

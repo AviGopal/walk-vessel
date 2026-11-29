@@ -37,7 +37,7 @@ describe("a gap restated, by its news_key", () => {
       WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test",
       WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "node-key-for-test",
     })
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
   })
   const offered = async (pool: any[], root = "g1"): Promise<boolean> => {
     const { applicable } = await import("../src/applicable")
@@ -58,17 +58,17 @@ describe("a gap restated, by its news_key", () => {
   test("[MUST-FAIL] a field absent from both rows is no change; one the release deletes is news", async () => {
     // neither row has check_runnable or an edit site: the restatement is still a repeat
     const bare = (seq: number) => { const g: Record<string, unknown> = gap(seq); delete g.localized; return g }
-    expect(await offered([...base.filter((r) => r.id !== "g1"), bare(1), ...made, bare(30)])).toBe(false)
+    expect(await offered([...base.filter((r: any) => r.id !== "g1"), bare(1), ...made, bare(30)])).toBe(false)
     // the release deleting localized (top level), and a restatement deleting the edit site it had, are news
     expect(await offered([...base, ...made, bare(30)])).toBe(true)
     const sited = gap(1, {}, { edit_site: "repos/v/src/a.ts" })
-    expect(await offered([...base.filter((r) => r.id !== "g1"), sited, ...made, gap(30)])).toBe(true)
+    expect(await offered([...base.filter((r: any) => r.id !== "g1"), sited, ...made, gap(30)])).toBe(true)
   })
   test("[GUARD] another gap's row is its own news; with no news_key for gaps, a restatement is news as before", async () => {
     expect(await offered([...base, ...made, { ...gap(30), gap_id: "G2" }])).toBe(true)
-    expect(await offered([...base.filter((r) => r.shape !== "news_key"), ...made, gap(30)])).toBe(true)
+    expect(await offered([...base.filter((r: any) => r.shape !== "news_key"), ...made, gap(30)])).toBe(true)
     // the same row again, with no key for its shape, is news: only a key the owner names weighs another writer's rows
-    expect(await offered([...base.filter((r) => r.shape !== "news_key"), ...made, { ...gap(1), id: "g30", seq: 30 }])).toBe(true)
+    expect(await offered([...base.filter((r: any) => r.shape !== "news_key"), ...made, { ...gap(1), id: "g30", seq: 30 }])).toBe(true)
     expect(await offered([...base, ...made])).toBe(false)
   })
 })
