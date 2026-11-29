@@ -9,7 +9,7 @@ export type Row = { shape: string; id: string; seq: number; [k: string]: unknown
 export type Inner = { shape: string; pointer: Record<string, unknown> }
 export type ChildTemplate = { calls: Inner[]; inputs?: Array<Row | undefined> }
 export type Consume = { shape: string; binds: Record<string, string> }
-export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true }
+export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number }
 type Runner = (c: Cand, sel: Row, pool: string[]) => Promise<{ transientCalleeFailure?: boolean } | void>
 type Answer = { ok: boolean; status: number; body: unknown; text: string; infra?: true; unsent?: true }
 
@@ -95,7 +95,8 @@ const recordRefreshed = async (sel: Row, called: string, body: Record<string, un
 }
 
 const bounded = (v: unknown, max: number): unknown => { const w = JSON.stringify(v ?? null); return w.length <= max ? v : { cut: true, bytes: w.length, start: w.slice(0, max) } }
-const lessTransport = (p: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(p).filter(([k]) => !TRANSPORT.has(k)))
+const declaresCallId = (type: string): boolean => { const p = (declared?.[type] as { properties?: unknown } | undefined)?.properties; return typeof p === "object" && p !== null && Object.hasOwn(p, "call_id") }
+const lessTransport = (p: Record<string, unknown>, keepCallId = false): Record<string, unknown> => Object.fromEntries(Object.entries(p).filter(([k]) => !TRANSPORT.has(k) || (keepCallId && k === "call_id")))
 const inFlight = new Map<string, Row>(), parseObj = (t: string): Record<string, unknown> => { try { const v = JSON.parse(t); return typeof v === "object" && v !== null ? v as Record<string, unknown> : {} } catch { return {} } }
 const str = (v: unknown): string | undefined => typeof v === "string" && v !== "" ? v : undefined
 let stopping = false
@@ -111,7 +112,7 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
   inFlight.set(callId, sel)
   try {
     const { writer: _w, role: _r, ...forwarded } = pointer
-    const gate = (kind === SHAPE.CALL || kind === SHAPE.RUN) && forwarded.via_ref === undefined && declared !== undefined ? callProblem(declared, String(forwarded.type), lessTransport(forwarded)) : undefined
+    const gate = (kind === SHAPE.CALL || kind === SHAPE.RUN) && forwarded.via_ref === undefined && declared !== undefined ? callProblem(declared, String(forwarded.type), lessTransport(forwarded, declaresCallId(String(forwarded.type)))) : undefined
     if (gate !== undefined) { inFlight.delete(callId); await writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 422, body: gate, refused: "inputs", input_refs: refs }); return { ok: false } }
     const r = await resolve(forwarded).finally(() => inFlight.delete(callId))
     if (stopping) return { ok: false }
@@ -162,7 +163,8 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
       await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind: SHAPE.RUN, selection_ref: sel.id, pointer_type: SHAPE.ACTIVITY_TEMPLATE, template_ref: ref, output: bounded(sub.output, HOP_OUTPUT_MAX), input_refs: [sel.id] })
       scope.calls.push({ output: sub.output, call_id: callId }); lastOutput = sub.output
     } else {
-      const res = await once(sel, SHAPE.RUN, { ...args, type: inner.shape, input_refs: pool, selection_ref: sel.id, call_id: callId }, callId, { args, bound: b.sources })
+      const keepCid = declaresCallId(inner.shape)
+      const res = await once(sel, SHAPE.RUN, { ...lessTransport(args, keepCid), ...(keepCid ? {} : { call_id: callId }), type: inner.shape, input_refs: pool, selection_ref: sel.id }, callId, { args, bound: b.sources })
       if (!res.ok) return { ok: false, ...(res.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
       scope.calls.push({ output: res.body, call_id: callId }); lastOutput = res.body
     }
@@ -171,7 +173,7 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
 }
 
 const RUNNERS = new Map<string, Runner>([
-  [SHAPE.CALL, async (c, sel) => { const r = await once(sel, SHAPE.CALL, { ...lessTransport(c.pointer), selection_ref: sel.id }, crypto.randomUUID()); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
+  [SHAPE.CALL, async (c, sel) => { const keepCid = declaresCallId(String(c.pointer.type)), clean = lessTransport(c.pointer, keepCid), { type: _t, ...rawArgs } = clean, r = await once(sel, SHAPE.CALL, { ...clean, selection_ref: sel.id }, crypto.randomUUID(), Object.keys(rawArgs).length > 0 ? { args: rawArgs, bound: [] } : undefined); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.PRODUCE, async (c, sel, pool) => { const id = crypto.randomUUID(), r = await once(sel, SHAPE.PRODUCE, { ...c.pointer, input_refs: pool, selection_ref: sel.id, call_id: id }, id); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.WAIT_FOR, async (c, sel) => { await once(sel, SHAPE.WAIT_FOR, { ...c.pointer, type: SHAPE.RECORD_WAIT, after_seq: sel.posts_seq, episode: VESSEL_ID }, crypto.randomUUID()) }],
   [SHAPE.RUN, async (c, sel, pool) => { const r = await execTemplate(c.calls, { sig: { in: c.inputs ?? [] }, calls: [] }, c.id.slice(SHAPE.RUN.length + 1), sel, pool, c.children, 0); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],

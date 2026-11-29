@@ -167,16 +167,17 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     return served && !answered.has(r.id) && gate.length === 0 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: r.pointer as Record<string, unknown>, from: r.id, reads: [r.shape] }] : []
   }))
 
-  const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target))].filter((x) => x !== SHAPE.REQUEST))
-  const frontierRow = pool.filter((r) => madeShapes.has(String(r.shape)) && note.shared?.has(r.id) !== true).sort(bySeq).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
+  const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target)), ...Object.values(declaredConsumes() ?? {}).flat().map((e) => e.shape)].filter((x) => x !== SHAPE.REQUEST))
+  const ownPool = pool.filter((r) => note.shared?.has(r.id) !== true).sort(bySeq), frontierRow = ownPool.filter((r) => madeShapes.has(String(r.shape))).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
   const chained = frontierRow === undefined || declined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
-    const id = `${SHAPE.CALL}/${type}`, e = list.find((x) => x.shape === String(frontierRow.shape))
-    if (askedIds.has(id) || !e) return []
-    const fields = Object.entries(e.binds).map(([k, from]) => [k, frontierRow[from]] as const)
-    if (fields.length === 0 || fields.some(([, v]) => v === undefined)) return []
+    const id = `${SHAPE.CALL}/${type}`, binders = list.filter((x) => Object.keys(x.binds).length > 0), gates = list.filter((x) => Object.keys(x.binds).length === 0)
+    if (askedIds.has(id) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
+    const src = binders.some((x) => x.shape === String(frontierRow.shape)) ? frontierRow : ownPool.filter((r) => binders.some((x) => x.shape === String(r.shape))).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
+    if (!src || !be || !gates.every((g) => { const lr = ownPool.filter((r) => r.shape === g.shape && r.seq > src.seq).at(-1); return lr !== undefined && lr.r !== 0 })) return []
+    const fields = Object.entries(be.binds).map(([k, from]) => [k, src[from]] as const); if (fields.some(([, v]) => v === undefined)) return []
     const pointer: Record<string, unknown> = { ...Object.fromEntries(fields), type }, { type: _t, ...args } = pointer
-    if (pool.some((x) => x.shape === SHAPE.SELECTION && x.a === id && (x.frontier as { id?: unknown } | undefined)?.id === frontierRow.id) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
-    return [{ ...base, id, kind: SHAPE.CALL, pointer, reads: [String(frontierRow.shape)], frontier: { id: frontierRow.id, shape: String(frontierRow.shape) } }]
+    if (pool.some((x) => x.shape === SHAPE.SELECTION && x.a === id && [frontierRow.id, src.id].includes(String((x.frontier as { id?: unknown } | undefined)?.id))) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
+    return [{ ...base, id, kind: SHAPE.CALL, pointer, reads: [...new Set([String(src.shape), ...gates.map((g) => g.shape)])], frontier: { id: frontierRow.id, shape: String(frontierRow.shape) } }]
   }))
 
   const rhythms = new Map<string, Row>()
@@ -250,7 +251,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     return lastSeq !== undefined && !pool.some((x) => x.seq > lastSeq && takesIn(r)(x))
   }
   const run = templates.map((r, i) => ({ r, i })).filter(({ r, i }) => unserved[i].length === 0 && unbound[i].length === 0 && (scheduled.has(r.id) || !ranOrDone(r, i)))
-    .map(({ r, i }): Cand => ({ ...base, id: `${SHAPE.RUN}/${r.id}`, kind: SHAPE.RUN, calls: r.calls as Inner[], reads: [...(r.sig as { in: string[] }).in], inputs: inputs[i], ...(childrenOf[i] ? { children: childrenOf[i] } : {}), ...(scheduled.has(r.id) ? { rhythm: true as const } : {}) }))
+    .map(({ r, i }): Cand => { const rw = rhythms.get(r.id)?.weight; return { ...base, id: `${SHAPE.RUN}/${r.id}`, kind: SHAPE.RUN, calls: r.calls as Inner[], reads: [...(r.sig as { in: string[] }).in], inputs: inputs[i], ...(childrenOf[i] ? { children: childrenOf[i] } : {}), ...(scheduled.has(r.id) ? { rhythm: true as const, ...(typeof rw === "number" && Number.isFinite(rw) && rw > 0 ? { weight: rw } : {}) } : {}) } })
 
   const dues = note.dues ?? [], ahead = dues.filter((at) => at > now)
   if (dues.some((at) => at <= now) && ahead.length === 0 && produce.flat().some((c) => c.pointer.type === SHAPE.OUTCOME)) note.overdue = true

@@ -26,9 +26,11 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
   let selectionRow: typeof import("../src/loop").selectionRow
   let nextLeaseState: typeof import("../src/loop").nextLeaseState
   let rootPriorityWeight: typeof import("../src/loop").rootPriorityWeight
+  let goalVectorOf: typeof import("../src/loop").goalVectorOf
   let forgetDeclaredInputs: typeof import("../src/calls").forgetDeclaredInputs
   let shapeAnswers: typeof import("../src/calls").shapeAnswers
   let recordSkipped: typeof import("../src/calls").recordSkipped
+  let execute: typeof import("../src/calls").execute
   let postedWrites: Array<Record<string, unknown>> = []
 
   beforeAll(async () => {
@@ -40,8 +42,8 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
       METABOB_API_KEY: "test-node-key",
     })
     ;({ applicable } = await import("../src/applicable"))
-    ;({ choose, selectionRow, nextLeaseState, rootPriorityWeight } = await import("../src/loop"))
-    ;({ forgetDeclaredInputs, shapeAnswers, recordSkipped } = await import("../src/calls"))
+    ;({ choose, selectionRow, nextLeaseState, rootPriorityWeight, goalVectorOf } = await import("../src/loop"))
+    ;({ forgetDeclaredInputs, shapeAnswers, recordSkipped, execute } = await import("../src/calls"))
   })
 
   beforeEach(() => {
@@ -248,5 +250,60 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const wScAlone = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), scMetas)
     const wScNoArm = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), new Map([["r-sc", { role: "detector", category: "self_check", demandCount: 1, remSteps: 2 }]]))
     expect(wScAlone).toBe(wScNoArm)
+    // Owner rhythm weight overrides default 8; goalVectorOf distinguishes operational repo-less gaps
+    expect(rootPriorityWeight([{ root: "r-op", cand: { rhythm: true, weight: 3 } }], [{ alpha: 2, beta: 2 }], "r-op")).toBe(3)
+    expect(goalVectorOf(row("gap", "detector", { gap_id: "maintenance:walk-trees:x", status: "open" }))).toEqual({ walkTreesReclaim: 1, posteriorDriftReport: 0.8 })
+  })
+
+  test("[MUST-FAIL] chained enforces co-input gates (gitDiff + land_verdict -> git_land) and calls.ts preserves declared call_id for gap_recheck", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "shapeDescriptions") {
+        return Response.json({
+          shape_answers: { git_diff: "gitDiff", git_land: "gitLand", gap_recheck: "gapObservation" },
+          shape_inputs: {
+            git_land: { type: "object", required: ["cwd"], properties: { cwd: { type: "string" } }, additionalProperties: false },
+            gap_recheck: { type: "object", required: ["call_id"], properties: { call_id: { type: "string" } }, additionalProperties: false },
+          },
+          shape_consumes: {
+            git_land: [{ shape: "gitDiff", binds: { cwd: "cwd" } }, { shape: "land_verdict", binds: {} }],
+            gap_recheck: [{ shape: "gitLand", binds: { call_id: "call_id" } }],
+          },
+        })
+      }
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "lt-1" }] } })
+      if (p.type === "record_write") return Response.json({ ...((p.row as Record<string, unknown>) ?? {}), id: `w-${sent.length + 1}`, seq: 100 + sent.length })
+      sent.push(p)
+      return Response.json({ shape: p.type === "gap_recheck" ? "gapObservation" : "gitLand", ok: true, call_id: p.call_id })
+    }) as typeof fetch
+    const answers = await shapeAnswers()
+    const lvSchema = row("shape_schema", "owner", { target: "land_verdict" })
+    const gap = row("gap", "detector", { gap_id: "g-chain", repo: "demo", status: "open" })
+    const diff = row("gitDiff", "walk", { cwd: "/walk-trees/demo-1", tree: "t1", root: gap.id, input_refs: [gap.id] })
+    // 1. On gitDiff alone (no land_verdict yet), call/git_land MUST NOT be offered
+    const beforeVerdict = await applicable([lvSchema, gap, diff], [], Date.now(), { root: gap.id }, answers)
+    expect(beforeVerdict.some((c) => c.id === "call/git_land")).toBe(false)
+    // 2. Rejected land_verdict (r: 0) still withholds call/git_land
+    const rej = row("land_verdict", "described", { r: 0, tree: "t1", root: gap.id, input_refs: [diff.id] })
+    expect((await applicable([lvSchema, gap, diff, rej], [], Date.now(), { root: gap.id }, answers)).some((c) => c.id === "call/git_land")).toBe(false)
+    // 3. Approved land_verdict (r: 1) offers call/git_land binding cwd from gitDiff and frontier from land_verdict
+    const okV = row("land_verdict", "described", { r: 1, tree: "t1", root: gap.id, input_refs: [diff.id] })
+    const afterVerdict = await applicable([lvSchema, gap, diff, okV], [], Date.now(), { root: gap.id }, answers)
+    const landCand = afterVerdict.find((c) => c.id === "call/git_land")
+    expect(landCand?.pointer).toEqual({ type: "git_land", cwd: "/walk-trees/demo-1" })
+    expect(landCand?.frontier).toEqual({ id: okV.id, shape: "land_verdict" })
+    // 3b. A later r: 0 veto revokes the earlier r: 1 approval and withholds call/git_land
+    const veto = row("land_verdict", "person", { r: 0, tree: "t1", root: gap.id, input_refs: [diff.id] })
+    expect((await applicable([lvSchema, gap, diff, okV, veto], [], Date.now(), { root: gap.id }, answers)).some((c) => c.id === "call/git_land")).toBe(false)
+    // 4. execute() for call/gap_recheck and run/<tpl> preserves declared call_id without 422
+    const sel = row("selection", "walk", { a: "call/gap_recheck", root: gap.id })
+    await execute({ id: "call/gap_recheck", kind: "call", pointer: { type: "gap_recheck", call_id: "land-uuid-1" }, calls: [], t: "" }, sel, [gap.id])
+    expect(sent.find((p) => p.type === "gap_recheck")?.call_id).toBe("land-uuid-1")
+    sent.length = 0
+    await execute({ id: "run/t-recheck", kind: "run", pointer: {}, calls: [{ shape: "git_land", pointer: { cwd: "/walk-trees/demo-1" } }, { shape: "gap_recheck", pointer: { call_id: "{{ calls.0.output.call_id }}" } }], inputs: [], t: "" }, sel, [gap.id])
+    const landWire = sent.find((p) => p.type === "git_land"), rcWire = sent.find((p) => p.type === "gap_recheck")
+    expect(typeof landWire?.call_id).toBe("string")
+    expect(rcWire?.call_id).toBe(landWire?.call_id)
   })
 })

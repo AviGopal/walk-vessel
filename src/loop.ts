@@ -49,8 +49,9 @@ export const choices = async (shared: Row[], roots: Array<{ root: Row; rows: Row
 }
 
 export const sliceHopsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort((a, b) => a.seq - b.seq).at(-1)?.slice_hops; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1 }
-export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; rhythm?: true } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>): number => {
-  const rhythmBoost = options.some((o) => o.root === root && o.cand?.rhythm === true) ? 8 : 1
+export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; rhythm?: true; weight?: number } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>): number => {
+  const rCand = options.find((o) => o.root === root && o.cand?.rhythm === true)?.cand
+  const rhythmBoost = rCand ? (typeof rCand.weight === "number" && Number.isFinite(rCand.weight) && rCand.weight > 0 ? rCand.weight : 8) : 1
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
   const idsFactor = pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5)
@@ -73,7 +74,7 @@ const logicalMoveKey = (o: { cand?: Cand }, j: number): string => o.cand?.kind =
 export const goalVectorOf = (root: Row | undefined): Record<string, number> => {
   if (root === undefined) return {}
   if (typeof root.goal_vector === "object" && root.goal_vector !== null && !Array.isArray(root.goal_vector)) return root.goal_vector as Record<string, number>
-  if (root.shape === "gap" || root.role === SHAPE.DETECTOR) return { gapObservation: 1, gitLand: 0.6, gitDiff: 0.3 }
+  if (root.shape === "gap" || root.role === SHAPE.DETECTOR) return !(typeof root.repo === "string" && root.repo !== "") ? { walkTreesReclaim: 1, posteriorDriftReport: 0.8 } : { gapObservation: 1, gitLand: 0.6, gitDiff: 0.3 }
   return root.role === SHAPE.PERSON || root.role === "operator" ? { answer: 1, gitLand: 0.6 } : {}
 }
 export const boostsOf = (options: Array<{ root: string }>, posts: Post[], roots?: Array<{ root: Row }>): number[] | undefined => {
