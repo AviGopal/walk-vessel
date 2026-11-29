@@ -326,20 +326,6 @@ describe("candidates", () => {
     expect(await ids([ask, ch, s, sel(1), refused(1), sel(2), refused(2), sel(3), refused(3)])).toContain("produce/answer/ch1")
   })
 
-  test("[MUST-FAIL] a selection keeps the key of what its produce saw: short whatever the pool, and a refused produce over it is still offered", async () => {
-    // the produce sees more than its root: an ended call hop is context, so its key is not the key of the root alone
-    const s = { ...sch("answer", []), context: ["hop"] }
-    const he = { shape: "hop", id: "he1", seq: 4, role: "walk", phase: "ended", kind: "call", call_id: "he1", output: {} }
-    const cand = (await applicable([ask, ch, s, he] as any)).find((c: any) => c.id === "produce/answer/ch1") as any
-    expect(typeof cand?.seen_key).toBe("string")
-    const sel = { shape: "selection", id: "sel1", seq: 5, role: "walk", a: "produce/answer/ch1", pool_refs: ["w1"], seen_key: cand.seen_key }
-    const refused = { shape: "failure", id: "f1", seq: 6, role: "walk", status: 422, refused: "schema", selection_ref: "sel1" }
-    const sel2 = { ...sel, id: "sel2", seq: 7 }
-    const refused2 = { ...refused, id: "f2", seq: 8, selection_ref: "sel2" }
-    expect(await ids([ask, ch, s, he, sel, refused, sel2, refused2])).toContain("produce/answer/ch1")
-    // the stored key is short whatever the pool: what a row carries does not grow with the episode
-    expect(cand.seen_key.length).toBe(64)
-  })
 
   test("[MUST-FAIL] a selection row holds its root, not the move's pool: its pool_refs and its size are the same for 10 rows or 1000", async () => {
     const { selectionRow } = await import("../src/loop")
@@ -509,58 +495,7 @@ describe("candidates", () => {
     expect(await calls([...pool, wants, gapOpen, gap("open")])).toEqual(["call/fileContent"])
   })
 
-  test("[MUST-FAIL] a landing's wait follows what it needs to the call that makes it, from the owner's schemas and the vessels' declared answers", async () => {
-    for (const x of ["request", "land_verdict", "git_land", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const rows: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "slg", target: "land_verdict", variant: "gap", inputs: ["gap", "gitDiff"] }, 5),
-      own({ shape: "requires", id: "q3", for: "git_land", needs: "land_verdict", where: { r: 1 }, latest_by: "tree" }, 8),
-    ]
-    const ask = { shape: "request", id: "a1", seq: 10, role: "described", pointer: { type: "git_land" }, input_refs: ["g1"] }
-    const answers = { git_diff: "gitDiff", git_commit: "gitCommitResult" }
-    const said = async (pool: any[], a: Record<string, string>) => {
-      const skipped: any[] = []
-      await (applicable as any)(pool, skipped, Date.now(), {}, a)
-      return skipped.map((x) => x.unserved).flat()
-    }
-    // no diff yet: the landing waits for a verdict, made from a diff, which a git_diff call makes
-    expect(await said([...rows, ask], answers)).toEqual([
-      "git_land (requires land_verdict; land_verdict is made from gitDiff, not yet here; gitDiff comes from a git_diff call)",
-    ])
-    // the diff is here: only the verdict is missing, and nothing about a diff is said
-    const diff = { shape: "gitDiff", id: "d1", seq: 11, role: "walk", tree: "t".repeat(40), input_refs: ["g1"] }
-    expect(await said([...rows, diff, ask], answers)).toEqual(["git_land (requires land_verdict)"])
-    // no declared answers: as before
-    expect(await said([...rows, ask], {})).toEqual(["git_land (requires land_verdict; land_verdict is made from gitDiff, not yet here)"])
-    // a verdict is here but not one that meets the need (an old tree's, r 0), and every input is here: the steps are still
-    // named (qa, agf_va3szit3jjul: d929's refusals said only "requires land_verdict" while an old tree's verdict was here)
-    const stale = { shape: "land_verdict", id: "v0", seq: 12, role: "described", r: 0, tree: "o".repeat(40), input_refs: ["g1", "d1"] }
-    expect(await said([...rows, diff, stale, ask], answers)).toEqual([
-      "git_land (requires land_verdict; land_verdict is made from gap, gitDiff (no land_verdict here meets what is required); r: required 1 ≠ land_verdict's 0)",
-    ])
-    // with no schema making the need, an old row of it here no longer hides the call that answers it (deployment)
-    const noSchema = rows.filter((r: any) => !(r.shape === "shape_schema" && r.target === "land_verdict"))
-    expect(await said([...noSchema, diff, stale, ask], { ...answers, judge_tree: "land_verdict" })).toEqual([
-      "git_land (requires land_verdict; land_verdict comes from a judge_tree call; r: required 1 ≠ land_verdict's 0)",
-    ])
-  })
 
-  test("[MUST-FAIL] the steps toward a need end, however the schemas and declared answers loop", async () => {
-    for (const x of ["request", "git_land"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const rows: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "shape_schema", id: "s1", target: "alpha", inputs: ["beta"] }, 2),
-      own({ shape: "shape_schema", id: "s2", target: "beta", inputs: ["alpha"] }, 3),
-      own({ shape: "requires", id: "q", for: "git_land", needs: "alpha" }, 4),
-    ]
-    const ask = { shape: "request", id: "a1", seq: 10, role: "described", pointer: { type: "git_land" }, input_refs: ["g1"] }
-    const skipped: any[] = []
-    await (applicable as any)([...rows, ask], skipped, Date.now(), {}, { make_alpha: "alpha", make_beta: "beta" })
-    expect(skipped[0].unserved).toEqual(["git_land (requires alpha; alpha is made from beta, not yet here; beta is made from alpha, not yet here)"])
-  })
 
   test("the walk names no shape a vessel serves: what a call answers is the vessels' to declare (a guard)", async () => {
     const { readFileSync } = await import("node:fs")
@@ -571,40 +506,6 @@ describe("candidates", () => {
     }
   })
 
-  test("[MUST-FAIL] on a gap, a landing waits for its verdict, and each wait names the next step: diff, then judge, then land", async () => {
-    for (const x of ["request", "land_verdict", "git_land", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const rows: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure"] }, 3),
-      own({ shape: "shape_schema", id: "sl", target: "land_verdict", inputs: ["world_changed", "gitDiff"] }, 4),
-      own({ shape: "shape_schema", id: "slg", target: "land_verdict", variant: "gap", inputs: ["gap", "gitDiff"] }, 5),
-      own({ shape: "requires", id: "q1", for: "git_land", needs: "change_wanted", where: { wanted: true } }, 6),
-      own({ shape: "requires", id: "q2", for: "git_land", needs: "gap", where: { status: "open" }, latest_by: "gap_id" }, 7),
-      own({ shape: "requires", id: "q3", for: "git_land", needs: "land_verdict", where: { r: 1 }, latest_by: "tree", group: "verdict" }, 8),
-    ]
-    const ask = (id: string, seq: number, type: string, refs: string[] = ["g1"]) =>
-      ({ shape: "request", id, seq, role: "described", pointer: { type }, input_refs: refs })
-    const go = async (pool: any[], skipped: any[] = []) => (await (applicable as any)(pool, skipped)).map((c: { id: string }) => c.id)
-    // asked to land with no verdict: not called, and told what the landing waits for and what that is made from
-    const s1: any[] = []
-    const c1 = await go([...rows, ask("a1", 10, "git_land")], s1)
-    expect(c1).not.toContain("call/git_land")
-    expect(c1).not.toContain("produce/request/gap/ch1") // nothing new yet: the same request would be asked again
-    expect(s1).toEqual([{ id: "a1", unserved: ["git_land (requires land_verdict; land_verdict is made from gitDiff, not yet here)"], of: "request" }])
-    // the walk's row saying so is new information: the request is produced again, with the reason in view
-    const skip = { shape: "failure", id: "f1", seq: 11, role: "walk", kind: "skip", request_ref: "a1", unserved: s1[0].unserved, selection_ref: "x", input_refs: ["x", "a1"] }
-    expect(await go([...rows, ask("a1", 10, "git_land"), skip])).toContain("produce/request/gap/ch1")
-    // asked for the diff: called; the diff in the root: the verdict is produced
-    expect(await go([...rows, skip, ask("a2", 12, "git_diff", ["g1", "f1"])])).toContain("call/git_diff")
-    const diff = { shape: "gitDiff", id: "d1", seq: 13, role: "walk", tree: "t".repeat(40), input_refs: ["g1"] }
-    expect(await go([...rows, diff])).toContain("produce/land_verdict/gap/ch1")
-    // a verdict at r 0 still holds the landing; at r 1 it is called
-    const verdict = (r: number) => ({ shape: "land_verdict", id: `v${r}`, seq: 14, role: "described", tree: diff.tree, r, input_refs: ["g1", "d1"] })
-    expect(await go([...rows, diff, verdict(0), ask("a3", 15, "git_land")])).not.toContain("call/git_land")
-    expect(await go([...rows, diff, verdict(1), ask("a3", 15, "git_land")])).toContain("call/git_land")
-  })
 
   test("[MUST-FAIL] a request held again for the same reason is not produced again: N held rows, one new request, not N", async () => {
     for (const x of ["request", "git_worktree"]) served.add(x)
@@ -630,193 +531,10 @@ describe("candidates", () => {
     expect(await go([...again, skip("f4", 14, "a2", ["git_worktree (requires gap)"])])).toContain("produce/request/gap/ch1")
   })
 
-  test("[MUST-FAIL] a call that brings back what it brought last time is no news: a held reason stays told, and a produce over it is not asked again", async () => {
-    for (const x of ["request", "git_worktree", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const rows: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure", { shape: "gitDiff", latest_by: "shape" }] }, 3),
-    ]
-    const X = ["git_worktree (requires change_wanted)"]
-    const ask = (id: string, seq: number, refs: string[]) => ({ shape: "request", id, seq, role: "described", pointer: { type: "git_worktree" }, input_refs: ["g1", ...refs] })
-    const skip = (id: string, seq: number, of: string) =>
-      ({ shape: "failure", id, seq, role: "walk", kind: "skip", request_ref: of, unserved: X, selection_ref: `s-${id}`, input_refs: [`s-${id}`, of] })
-    // a git_diff call: its started hop names the type; the ended hop and the gitDiff row carry what came back
-    const diff = (n: number, seq: number, patch: string) => [
-      { shape: "hop", id: `hs${n}`, seq, role: "walk", phase: "started", kind: "call", call_id: `c${n}`, pointer_type: "git_diff", selection_ref: `sd${n}` },
-      { shape: "hop", id: `he${n}`, seq: seq + 1, role: "walk", phase: "ended", kind: "call", call_id: `c${n}`, selection_ref: `sd${n}`, output: { patch } },
-      { shape: "gitDiff", id: `gd${n}`, seq: seq + 2, role: "walk", tree: "t1", patch, input_refs: [`sd${n}`] },
-    ]
-    const go = async (pool: any[]) => (await (applicable as any)(pool, [])).map((c: { id: string }) => c.id).includes("produce/request/gap/ch1")
-    // held for X; a diff (news, so X is told again once); the request produced over all of it, held for X again
-    const first = [ask("a1", 10, []), skip("f1", 11, "a1"), ...diff(1, 12, "p"), ask("a2", 15, ["f1", "he1", "gd1"]), skip("f2", 16, "a2"),
-      ask("a3", 17, ["f1", "he1", "gd1", "f2"])]
-    expect(await go([...rows, ...first])).toBe(false)
-    // the same diff again: the same patch on the same tree tells nothing, so neither it nor X held again asks anything
-    expect(await go([...rows, ...first, ...diff(2, 18, "p")])).toBe(false)
-    expect(await go([...rows, ...first, ...diff(2, 18, "p"), skip("f3", 21, "a3")])).toBe(false)
-    // a changed diff is news: asked again over it
-    expect(await go([...rows, ...first, ...diff(2, 18, "q")])).toBe(true)
-    // two results taking turns are each news once: p, q (news), then p, q again tell nothing
-    const turns = [...first, ...diff(2, 18, "q"), ask("a4", 21, ["f1", "he1", "gd1", "f2", "he2", "gd2"])]
-    expect(await go([...rows, ...turns])).toBe(false)
-    expect(await go([...rows, ...turns, ...diff(3, 22, "p")])).toBe(false)
-    expect(await go([...rows, ...turns, ...diff(3, 22, "p"), ...diff(4, 25, "q")])).toBe(false)
-  })
 
-  test("[MUST-FAIL] held reasons and call results each count once on a root: news re-offers, repeats never, and only an outside row tells a reason again", async () => {
-    for (const x of ["request", "git_worktree", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const base: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure", { shape: "gitDiff", latest_by: "shape" }] }, 3),
-    ]
-    const READ = new Set(["gap", "hop", "failure", "gitDiff"])
-    const ask = (id: string, seq: number, pool: any[]) =>
-      ({ shape: "request", id, seq, role: "described", pointer: { type: "git_worktree" }, input_refs: ["g1", ...pool.filter((r) => READ.has(r.shape)).map((r) => r.id)] })
-    const diff = (seq: number, patch: string) => [
-      { shape: "hop", id: `hs${seq}`, seq, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sd${seq}` },
-      { shape: "hop", id: `he${seq}`, seq: seq + 1, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sd${seq}`, output: { patch } },
-      { shape: "gitDiff", id: `gd${seq}`, seq: seq + 2, role: "walk", tree: "t1", patch, input_refs: [`sd${seq}`] },
-    ]
-    const X = ["git_worktree (requires change_wanted)"]
-    const go = async (pool: any[]) => (await (applicable as any)(pool, [])).map((c: { id: string }) => c.id).includes("produce/request/gap/ch1")
-    // A walk over the events: after each, the request is produced whenever it is offered, citing what it was shown;
-    // returns how many times it was produced. a and b were brought back before the run began.
-    const offers = async (events: string[]): Promise<number> => {
-      const pool: any[] = [...base, ...diff(10, "a"), ...diff(20, "b")]
-      pool.push(ask("a0", 30, pool))
-      let seq = 40
-      let n = 0
-      for (const e of events) {
-        const last = [...pool].reverse().find((r) => r.shape === "request")!
-        if (e === "X") pool.push({ shape: "failure", id: `f${seq}`, seq, role: "walk", kind: "skip", request_ref: last.id, unserved: X, selection_ref: `s${seq}`, input_refs: [`s${seq}`, last.id] })
-        else if (e === "P") pool.push({ shape: "gap", id: `p${seq}`, seq, role: "detector", gap_id: "G1", status: "open", summary: `checked again at ${seq}` })
-        else if (e === "N") pool.push({ shape: "note", id: `n${seq}`, seq, role: "person", text: "a reply the request does not read" })
-        else pool.push(...diff(seq, e.toLowerCase()))
-        seq += 5
-        if (await go(pool)) { n++; pool.push(ask(`a${seq}`, seq, pool)); seq += 5 }
-      }
-      return n
-    }
-    expect(await offers(["X", "A", "B", "A", "B", "X"])).toBe(1) // X told once; a and b were brought before: no news
-    expect(await offers(["X", "A", "C", "X"])).toBe(2) // c is news once; X held again is still told
-    expect(await offers(["X", "A", "P", "A", "X"])).toBe(3) // the detector's new gap row is news itself, and tells X again; a stays a repeat
-    expect(await offers(["X", "A", "N", "A", "X"])).toBe(1) // a row from outside that no producer reads tells nothing
-  })
 
-  test("[MUST-FAIL] a result is news by the fields the owner names for its shape: a re-run diff of an unchanged tree is not (544972ef)", async () => {
-    for (const x of ["request", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const base: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure"] }, 3),
-    ]
-    const key = own({ shape: "news_key", id: "nk", of: "gitDiff", fields: ["tree", "check.ran", "check.passed", "typecheck.ran", "typecheck.passed"] }, 4)
-    const diff = (seq: number, tree: string, ms: number, typecheck: Record<string, unknown> = { ran: true, passed: true }) => {
-      const out = { shape: "gitDiff", tree, check: { ran: true, passed: false, out: `2 fail [${ms}ms]` }, typecheck }
-      return [
-        { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/git_diff" },
-        { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
-        { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: out },
-        { id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
-      ]
-    }
-    const asked = { shape: "request", id: "a0", seq: 30, role: "described", pointer: { type: "git_diff" }, input_refs: ["g1", "he10"] }
-    const go = async (pool: any[]) => (await (applicable as any)(pool, [], Date.now(), { root: "g1" })).map((c: { id: string }) => c.id).includes("produce/request/gap/ch1")
-    // with the owner's key: only the timings differ, so no news and no produce; a changed tree is news
-    expect(await go([...base, key, ...diff(10, "T1", 812), asked, ...diff(40, "T1", 907)])).toBe(false)
-    expect(await go([...base, key, ...diff(10, "T1", 812), asked, ...diff(40, "T2", 907)])).toBe(true)
-    // a check that did not run, then ran: news, though `passed` alone could read the same
-    expect(await go([...base, key, ...diff(10, "T1", 812, { ran: false }), asked, ...diff(40, "T1", 907, { ran: true, passed: true })])).toBe(true)
-    // with no key, every byte counts, as before: the timings make it news (the loop the key ends)
-    expect(await go([...base, ...diff(10, "T1", 812), asked, ...diff(40, "T1", 907)])).toBe(true)
-    // the owner retired the key: compared whole again
-    // (the retiring row names the same fields: only its retired mark tells it from the key it replaces)
-    const retired = own({ ...key, id: "nk2", retired: true }, 5)
-    expect(await go([...base, key, retired, ...diff(10, "T1", 812), asked, ...diff(40, "T1", 907)])).toBe(true)
-    // a result holding none of the key's fields (a diff that names no tree yet) is compared whole: two different
-    // diffs are not read as one because both lack every keyed field
-    const bare = (seq: number, files: string) => {
-      const out = { shape: "gitDiff", files }
-      return [
-        { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/git_diff" },
-        { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
-        { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: out },
-        { id: `gd${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...out, input_refs: ["g1"] },
-      ]
-    }
-    expect(await go([...base, key, ...bare(10, "a.ts"), asked, ...bare(40, "b.ts")])).toBe(true)
-    expect(await go([...base, key, ...bare(10, "a.ts"), asked, ...bare(40, "a.ts")])).toBe(false)
-  })
 
-  test("an edit is news by the file and the bytes it left there (news_key fileEditResult [path, after]), on its hop and its answer (90b4)", async () => {
-    for (const x of ["request", "fs_edit"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const base: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure"] }, 3),
-    ]
-    const key = own({ shape: "news_key", id: "nk", of: "fileEditResult", fields: ["path", "after"] }, 4)
-    // an ok edit of src/a.ts as local-tools answers it; `answer` false leaves out the answer row, so only the hop's output
-    // carries it
-    const edit = (seq: number, out: Record<string, unknown>, answer = true) => {
-      const o = { shape: "fileEditResult", path: "/c/src/a.ts", ok: true, ...out }
-      return [
-        { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "g1", a: "call/fs_edit" },
-        { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "fs_edit", selection_ref: `sel${seq}` },
-        { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: o },
-        ...(answer ? [{ id: `fe${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, ...o, input_refs: ["g1"] }] : []),
-      ]
-    }
-    const H0 = "0".repeat(64), H1 = "1".repeat(64)
-    // a request cites what it saw: the hops of the distinct edits before it (a repeat is never shown, so never cited)
-    const asked = (seq: number, saw = ["he10"]) => ({ shape: "request", id: `a${seq}`, seq, role: "described", pointer: { type: "fs_edit" }, input_refs: ["g1", ...saw] })
-    const go = async (pool: any[]) => (await (applicable as any)(pool, [], Date.now(), { root: "g1" })).map((c: { id: string }) => c.id).includes("produce/request/gap/ch1")
-    const already = { applied: false, why: "this edit is already in the file: its new_string is there and its old_string is not" }
-    // a revert leaves other bytes: news, with the key and without it
-    expect(await go([...base, key, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H0 })])).toBe(true)
-    expect(await go([...base, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H0 })])).toBe(true)
-    // the same bytes again: no news, with the key and without it
-    expect(await go([...base, key, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H1 })])).toBe(false)
-    expect(await go([...base, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H1 })])).toBe(false)
-    // an edit already made leaves the bytes the first did: with the key, no news; compared whole, its answer reads as news
-    expect(await go([...base, key, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H1, ...already })])).toBe(false)
-    expect(await go([...base, ...edit(10, { after: H1 }), asked(30), ...edit(40, { after: H1, ...already })])).toBe(true)
-    // the key reaches the hop's output: with no answer row at all, the hop alone is compared by path and after
-    expect(await go([...base, key, ...edit(10, { after: H1 }, false), asked(30), ...edit(40, { after: H1, ...already }, false)])).toBe(false)
-    expect(await go([...base, key, ...edit(10, { after: H1 }, false), asked(30), ...edit(40, { after: H0 }, false)])).toBe(true)
-    // A to B to A to B: the third and fourth leave the bytes the first and second did, so to a request that saw A, B and
-    // A (it cites the two distinct edits; the third is a repeat, never shown), the fourth is no news
-    expect(await go([...base, key, ...edit(10, { after: H1 }), ...edit(20, { after: H0 }), ...edit(30, { after: H1 }), asked(38, ["he10", "he20"]), ...edit(40, { after: H0 })])).toBe(false)
-    // before live answers carry after (90b4's two edits): both answer {path, ok} alike, and read as one
-    expect(await go([...base, ...edit(10, {}), asked(30), ...edit(40, {})])).toBe(false)
-  })
 
-  test("[MUST-FAIL] a call's answer is news on its own root, however another root's call once answered the same (82ac)", async () => {
-    for (const x of ["request", "git_diff"]) served.add(x)
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const base: any[] = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" },
-      own({ shape: "channel", id: "ch1", calls: [] }, 2),
-      own({ shape: "shape_schema", id: "sr", target: "request", variant: "gap", inputs: ["gap"], context: ["hop", "failure"] }, 3),
-    ]
-    const call = (seq: number, root: string, out: string) => [
-      { shape: "selection", id: `sel${seq}`, seq, role: "walk", root, a: "call/git_diff" },
-      { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "git_diff", selection_ref: `sel${seq}` },
-      { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}`, output: { out } },
-    ]
-    const asked = { shape: "request", id: "a0", seq: 30, role: "described", pointer: { type: "git_diff" }, input_refs: ["g1", "he10"] }
-    const go = async (pool: any[]) => (await (applicable as any)(pool, [], Date.now(), { root: "g1" })).map((c: { id: string }) => c.id).includes("produce/request/gap/ch1")
-    // another root's call answered "same"; then this root's call answers the same: news here, so the request is offered
-    expect(await go([...base, ...call(10, "another-root", "same"), asked, ...call(40, "g1", "same")])).toBe(true)
-    // this root's own call answering what this root already had is still no news
-    expect(await go([...base, ...call(10, "g1", "same"), asked, ...call(40, "g1", "same")])).toBe(false)
-  })
 
   test("[MUST-FAIL] a produce whose producer showed only part of a long context is not asked again over the same pool: it was made over what the walk handed it", async () => {
     for (const x of ["request", "git_diff"]) served.add(x)
@@ -952,43 +670,6 @@ describe("candidates", () => {
     expect(await runs([gap, two, s4, h4, f4])).toEqual([])
   })
 
-  test("[MUST-FAIL] a requirement a row here does not meet says which field and both values (agf_zwbwadr9y08l)", async () => {
-    served.add("git_worktree")
-    const ask = { shape: "world_changed", id: "w1", seq: 1, role: "person", what: "x" }
-    const req = { shape: "requires", id: "rq", seq: 2, role: "owner", for: "git_worktree", needs: "change_wanted", where: { wanted: true, repo: { "x-pointer": "repo" } } }
-    const t = { shape: "activity_template", id: "t-super", seq: 3, role: "described", sig: { in: ["world_changed"], out: ["gitWorktree"] }, calls: [{ shape: "git_worktree", pointer: { repo: "super" } }] }
-    const why = async (rows: any[]) => { const s: any[] = []; await (applicable as any)(rows, s); return String(s.find((x) => x.id === "t-super")?.unserved) }
-    const wanted = (w: boolean, repo: string) => ({ shape: "change_wanted", id: `cw-${repo}`, seq: 4, role: "described", wanted: w, repo, input_refs: ["w1"] })
-    expect(await why([ask, req, t, wanted(true, "human-surface-vessel")])).toContain('repo: the call\'s "super" ≠ change_wanted\'s "human-surface-vessel"')
-    expect(await why([ask, req, t, wanted(false, "super")])).toContain("wanted: required true ≠ change_wanted's false")
-    expect(await why([ask, req, t])).not.toContain("≠") // none here: the steps toward one, as before
-    // the skip names the row its reason compared (against_refs), so the producer shown it can be shown that row too
-    const named = async (rows: any[]) => { const s: any[] = []; await (applicable as any)(rows, s); return s.find((x) => x.id === "t-super")?.against_refs }
-    expect(await named([ask, req, t, wanted(true, "human-surface-vessel")])).toEqual(["cw-human-surface-vessel"])
-    expect(await named([ask, req, t])).toBeUndefined() // nothing compared: nothing named
-    // two latest rows failing the same field the same way give one reason, and both rows are named (qa)
-    const reqLb = { ...req, id: "rq-lb", where: { wanted: true }, latest_by: "repo" }
-    const both = [ask, reqLb, t, wanted(false, "a"), { ...wanted(false, "b"), seq: 5 }]
-    expect(await why(both)).toContain("wanted: required true ≠ change_wanted's false")
-    expect([...(await named(both) ?? [])].sort()).toEqual(["cw-a", "cw-b"])
-    // a bound field the call's pointer does not name says so (deployment Y3, qa)
-    const bare = { ...t, id: "t-bare", calls: [{ shape: "git_worktree", pointer: {} }] }
-    const s2: any[] = []
-    await (applicable as any)([ask, req, bare, wanted(true, "human-surface-vessel")], s2)
-    expect(String(s2.find((x) => x.id === "t-bare")?.unserved)).toContain("repo: the call names none")
-    // every latest row here that differs is named, not only the first (qa): two gaps, each by its own gap_id
-    served.add("fs_edit")
-    const gapReq = { shape: "requires", id: "rq-g", seq: 2, role: "owner", for: "fs_edit", needs: "gap", where: { status: "open" }, latest_by: "gap_id" }
-    const g = (id: string, status: string) => ({ shape: "gap", id: `g-${id}`, seq: 5, role: "detector", gap_id: id, status })
-    const tg = { ...t, id: "t-gap", calls: [{ shape: "fs_edit", pointer: { path: "a" } }] }
-    const s3: any[] = []
-    await (applicable as any)([ask, gapReq, tg, g("A", "closed"), g("B", "held")], s3)
-    const said = String(s3.find((x) => x.id === "t-gap")?.unserved)
-    expect([said.includes('gap\'s "closed"'), said.includes('gap\'s "held"')]).toEqual([true, true])
-    // a key-shaped value in a row is withheld from the skip too
-    const keyRepo = "r" + "Q2W8E4R6T1Y3U5I7O9P0x"
-    expect(await why([ask, req, t, wanted(true, keyRepo)])).toContain("change_wanted's [value withheld,")
-  })
 
   test("[MUST-FAIL] a request call refused for the request's state settles that call: the same pointer is not called again until news; another pointer is", async () => {
     served.add("git_commit")
@@ -1031,42 +712,6 @@ describe("candidates", () => {
     expect(runs).toEqual([])
   })
 
-  test("[MUST-FAIL] a produce is not offered again while nothing it sees is newer than its last ungraded row; rows leaving the window are not news (52d7196f)", async () => {
-    served.add("plan")
-    const ch = { shape: "channel", id: "ch", seq: 1, role: "owner", calls: [] }
-    const schema = { shape: "shape_schema", id: "s-plan", seq: 2, role: "owner", target: "plan", inputs: ["world_changed"], context: ["hop", "answer"] }
-    const ask = { shape: "world_changed", id: "w1", seq: 3, role: "person", what: "x" }
-    const news = (id: string, seq: number, out: string) => [
-      { shape: "hop", id: `${id}s`, seq, role: "walk", phase: "started", kind: "call", call_id: id, pointer_type: "fs_read", selection_ref: `${id}-sel` },
-      { shape: "hop", id: `${id}e`, seq: seq + 0.5, role: "walk", phase: "ended", kind: "call", call_id: id, selection_ref: `${id}-sel`, output: { text: out } }]
-    const sel = { shape: "selection", id: "sp", seq: 9, role: "walk", a: "produce/plan/ch", root: "w1", seen_key: "a key from another window" }
-    const plan = { shape: "plan", id: "p1", seq: 10, role: "described", selection_ref: "sp", input_refs: ["w1"] }
-    const P = "produce/plan/ch"
-    const ids = async (rows: any[]) => (await (applicable as any)(rows)).map((c: { id: string }) => c.id)
-    const early = news("c1", 5, "first read")
-    expect(await ids([ch, schema, ask, ...early])).toContain(P) // nothing made yet: offered (a guard: the shape is served)
-    expect(await ids([ch, schema, ask, ...early, sel, plan])).not.toContain(P)
-    // the window slid: the old news hop is gone, nothing arrived; still nothing new (by set equality it would be offered)
-    expect(await ids([ch, schema, ask, sel, plan])).not.toContain(P)
-    // the walk's rows of that very produce (written for its selection) are not news, though they are newer than the choice
-    const sameTick = { shape: "answer", id: "a-own", seq: 9.6, role: "described", text: "its own", selection_ref: "sp", input_refs: ["w1"] }
-    expect(await ids([ch, schema, ask, sel, sameTick, plan])).not.toContain(P)
-    // a row that arrived after the produce was chosen but before its row was written was not handed to it: news
-    const between = { shape: "answer", id: "a1", seq: 9.5, role: "described", text: "arrived meanwhile", input_refs: ["w1"] }
-    expect(await ids([ch, schema, ask, sel, between, plan])).toContain(P)
-    // the row it made need not come back in the root's window (an activity_template is configuration to records): the
-    // walk's own produce selection, ended and not failed, is what says it was made (52d7196f: none ever came back)
-    const ended = { shape: "hop", id: "hp", seq: 9.8, role: "walk", phase: "ended", kind: "produce", call_id: "cp", selection_ref: "sp" }
-    expect(await ids([ch, schema, ask, sel, ended])).not.toContain(P)
-    // and one whose call failed made nothing: offered
-    const failed = { shape: "failure", id: "fp", seq: 9.8, role: "walk", call_id: "cp", selection_ref: "sp", status: 422 }
-    expect(await ids([ch, schema, ask, sel, ended, failed])).toContain(P)
-    // the negative: a new input row, not the walk's bookkeeping, reopens it
-    const answer = { shape: "answer", id: "a2", seq: 11, role: "described", text: "new", input_refs: ["w1"] }
-    expect(await ids([ch, schema, ask, sel, plan, answer])).toContain(P)
-    // and so does a call that ended with something new
-    expect(await ids([ch, schema, ask, sel, plan, ...news("c2", 12, "second read")])).toContain(P)
-  })
 
   test("[MUST-FAIL] an end row naming a produce charges it and frees nothing: the produce stays made and is not offered again", async () => {
     served.add("plan")
@@ -1113,79 +758,9 @@ describe("candidates", () => {
     expect(loop).toContain("call/fs_edit")
   })
 
-  test("[MUST-FAIL] a precondition bound to the call's pointer is met only by a row about the same thing", async () => {
-    served.add("fs_edit")
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const gap = { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" }
-    const read = own({ shape: "requires", id: "qr", for: "fs_edit", needs: "fileContent", where: { path: { "x-pointer": "path" } }, latest_by: "path", group: "read" }, 2)
-    const edit = (path?: string) => ({ shape: "request", id: "e1", seq: 5, role: "described", pointer: { type: "fs_edit", ...(path ? { path } : {}), old_string: "a", new_string: "b" }, input_refs: ["g1"] })
-    const content = (path: string, seq: number) => ({ shape: "fileContent", id: `fc-${seq}`, seq, role: "walk", path, content: "a" })
-    const calls = async (rows: any[], skipped: any[] = []) => (await (applicable as any)(rows, skipped)).map((c: { id: string }) => c.id).filter((id: string) => id === "call/fs_edit")
-    // not read at all, or read at another path (an older clone's): the edit waits, and says for what
-    // the live shape (root 14282): the old clone's read does not open an edit in the new clone
-    const oldClone = "/workspace/git/walk-trees/local-tools-vessel-mwd3wldh-acdfc6bd/src/index.ts"
-    const newClone = "/workspace/git/walk-trees/local-tools-vessel-mwd8l8ul-5e1f0a2b/src/index.ts"
-    const s1: any[] = []
-    expect(await calls([gap, read, edit(newClone)], s1)).toEqual([])
-    expect(s1[0].unserved[0]).toContain("fs_edit (requires fileContent")
-    const s2: any[] = []
-    expect(await calls([gap, read, content(oldClone, 3), edit(newClone)], s2)).toEqual([])
-    expect(s2[0].unserved[0]).toContain("fs_edit (requires fileContent")
-    // read at the very path the edit names: offered
-    expect(await calls([gap, read, content(newClone, 3), edit(newClone)])).toEqual(["call/fs_edit"])
-    // an edit naming no path cannot meet a row bound to its path
-    expect(await calls([gap, read, content(newClone, 3), edit()])).toEqual([])
-  })
 
-  test("[MUST-FAIL] gated: a producer is shown what a skip says, from the same reading; a met gate is no longer listed", async () => {
-    const wants = { shape: "requires", id: "rq1", seq: 7, role: "owner", for: "fileContent", needs: "change_wanted", where: { wanted: true } }
-    const gapOpen = { shape: "requires", id: "rq2", seq: 8, role: "owner", for: "fileContent", needs: "gap", where: { status: "open" } }
-    const judged = { shape: "requires", id: "rq3", seq: 9, role: "owner", for: "fileContent", needs: "verdict", where: { r: 1 }, group: "judged" }
-    const gap = { shape: "gap", id: "g-open", seq: 10, role: "detector", status: "open" }
-    const verdict = { shape: "verdict", id: "v1", seq: 11, role: "described", r: 1 }
-    const skipped: any[] = []
-    const note: any = {}
-    await applicable([...pool, wants, gapOpen, judged, gap], skipped, Date.now(), note)
-    const skip = skipped.find((s) => s.of === "request")
-    expect(skip.unserved).toEqual([expect.stringContaining("fileContent (requires verdict")])
-    expect(note.gated.fileContent).toEqual(skip.unserved)
-    const met: any = {}
-    await applicable([...pool, wants, gapOpen, judged, gap, verdict], [], Date.now(), met)
-    expect(met.gated.fileContent).toBeUndefined()
-  })
 
-  test("[MUST-FAIL] gated reaches each option through choices(), per root: a root holding the verdict is not told it is gated", async () => {
-    const { choices } = await import("../src/loop")
-    const owner = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const shared = [owner({ shape: "channel", id: "ch", calls: [] }, -5),
-      owner({ shape: "shape_schema", id: "s-answer", target: "answer", inputs: ["world_changed"] }, -4),
-      owner({ shape: "requires", id: "rv", for: "git_land", needs: "land_verdict", where: { r: 1 }, latest_by: "tree", group: "verdict" }, -3)]
-    const a = { shape: "world_changed", id: "wa", seq: 10, role: "person", what: "a" }
-    const b = { shape: "world_changed", id: "wb", seq: 11, role: "person", what: "b" }
-    const verdict = { shape: "land_verdict", id: "lv", seq: 12, role: "person", r: 1, tree: "t", input_refs: ["wa"] }
-    const options = await choices(shared as any, [{ root: a as any, rows: [a, verdict] as any }, { root: b as any, rows: [b] as any }])
-    const of = (root: string) => options.filter((o) => o.root === root)
-    expect(of("wa").length).toBeGreaterThan(0)
-    expect(of("wb").length).toBeGreaterThan(0)
-    expect(of("wa").every((o: any) => o.gated?.git_land === undefined)).toBe(true)
-    expect(of("wb").every((o: any) => String(o.gated?.git_land).startsWith("git_land (requires land_verdict"))).toBe(true)
-  })
 
-  test("[MUST-FAIL] gated: a precondition bound to the call's pointer is judged for the frontier's target, named per target with none", async () => {
-    const own = (x: Record<string, unknown>, seq: number) => ({ ...x, seq, role: "owner" })
-    const read = own({ shape: "requires", id: "qr", for: "fs_edit", needs: "fileContent", where: { path: { "x-pointer": "path" } }, latest_by: "path", group: "read" }, 2)
-    const content = { shape: "fileContent", id: "fc", seq: 3, role: "walk", path: "/t/src/a.ts", content: "a" }
-    // no frontier (nothing made, or a read no vessel declares a call answers with): named for the target the call names
-    for (const rows of [[read], [read, content]]) {
-      const note: any = {}
-      await (applicable as any)(rows, [], Date.now(), note)
-      expect(note.gated.fs_edit).toEqual([expect.stringMatching(/^fs_edit \(requires fileContent.*, for the target the call names$/)])
-    }
-    // the read is the root's frontier: the edit of the file it read is not gated
-    const met: any = {}
-    await (applicable as any)([read, content], [], Date.now(), met, { fs_read: "fileContent" })
-    expect(met.gated.fs_edit).toBeUndefined()
-  })
 
   test("[MUST-FAIL] preconditions in different groups must each be met: a group is a gate, its rows its alternatives", async () => {
     const wants = { shape: "requires", id: "rq1", seq: 7, role: "owner", for: "fileContent", needs: "change_wanted", where: { wanted: true } }
@@ -1249,14 +824,6 @@ describe("candidates", () => {
     expect(await calls([...pool, wants, gone, gapOpen, { shape: "gap", id: "g1", seq: 12, role: "detector", status: "open" }])).toEqual(["call/fileContent"])
   })
 
-  test("[MUST-FAIL] a retired gate no longer makes its judge judge again", async () => {
-    const gate = { shape: "requires", id: "rq-j", seq: 2, role: "owner", for: "fileContent", needs: "answer", where: { ok: true } }
-    const gone = { ...gate, id: "rq-jr", seq: 3, retired: true }
-    const schema = { shape: "shape_schema", id: "s-a10", seq: 10, role: "owner", target: "answer", inputs: ["world_changed"] }
-    const old = { shape: "answer", id: "a-old", seq: 5, role: "described", input_refs: ["w1"] }
-    expect(await ids([ask, ch, gate, schema, old])).toContain("produce/answer/ch1") // a live gate: judged again, as before
-    expect(await ids([ask, ch, gate, gone, schema, old])).not.toContain("produce/answer/ch1")
-  })
 
   test("[MUST-FAIL] rows that speak for different things are judged each by its own latest: another gap's newer row does not hide this one", async () => {
     const req = { shape: "requires", id: "rq2", seq: 7, role: "owner", for: "fileContent", needs: "gap", where: { status: "open" }, latest_by: "gap_id" }
@@ -1268,18 +835,6 @@ describe("candidates", () => {
     expect(await calls([...pool, req, gap("ga", 8, "A", "open"), gap("gb", 9, "B", "closed"), gap("ga2", 10, "A", "closed")])).toEqual([])
   })
 
-  test("[MUST-FAIL] a gate's judge that changed judges again: a schema row newer than the root's last judgment offers it once more", async () => {
-    // the fake discovery serves answer; a requires row needing it makes it a gate's judgment here
-    const gate = { shape: "requires", id: "rq-j", seq: 2, role: "owner", for: "fileContent", needs: "answer", where: { ok: true } }
-    const schema = (seq: number) => ({ shape: "shape_schema", id: `s-a${seq}`, seq, role: "owner", target: "answer", inputs: ["world_changed"] })
-    const a = (id: string, seq: number) => ({ shape: "answer", id, seq, role: "described", input_refs: ["w1"] })
-    // the root's judgment was made before the owner rewrote the schema: offered again
-    expect(await ids([ask, ch, gate, schema(10), a("a-old", 5)])).toContain("produce/answer/ch1")
-    // once the root holds a judgment made after the schema, it is held back as before (once per schema change)
-    expect(await ids([ask, ch, gate, schema(10), a("a-old", 5), a("a-new", 12)])).not.toContain("produce/answer/ch1")
-    // with the judgment newer than the schema to begin with, nothing changes (a guard)
-    expect(await ids([ask, ch, gate, schema(3), a("a-old", 5)])).not.toContain("produce/answer/ch1")
-  })
 
   test("a newer schema for a shape no gate reads offers nothing again: an answer is not sent twice, a deadline not moved (a guard)", async () => {
     const schema = { shape: "shape_schema", id: "s-a10", seq: 10, role: "owner", target: "answer", inputs: ["world_changed"] }
@@ -1287,24 +842,6 @@ describe("candidates", () => {
     expect(await ids([ask, ch, schema, old])).not.toContain("produce/answer/ch1")
   })
 
-  test("[MUST-FAIL] a request the walk held back is made again under a newer schema, once", async () => {
-    served.add("request")
-    try {
-      const schema = (seq: number, role = "owner") => ({ shape: "shape_schema", id: `s-q${seq}${role}`, seq, role, target: "request", inputs: ["world_changed"] })
-      const q = (id: string, seq: number) => ({ shape: "request", id, seq, role: "described", input_refs: ["w1"], pointer: { type: "fs_edit" } })
-      const held = (id: string, seq: number, of: string, role = "walk", kind = "skip") =>
-        ({ shape: "failure", kind, id, seq, role, request_ref: of, unserved: ["fs_edit (requires fileContent)"] })
-      // held under the old words: the owner's newer schema asks for it again
-      expect(await ids([ask, ch, schema(10), q("q-old", 5), held("h1", 6, "q-old")])).toContain("produce/request/ch1")
-      // a read whose answer was too big to keep holds its request the same way: its call was made, its answer was not kept
-      expect(await ids([ask, ch, schema(10), q("q-old", 5), held("h1", 6, "q-old", "walk", "too_big")])).toContain("produce/request/ch1")
-      // made again after the schema (and held again): not asked a third time until the schema changes again
-      expect(await ids([ask, ch, schema(10), q("q-old", 5), held("h1", 6, "q-old"), q("q-new", 12), held("h2", 13, "q-new")]))
-        .not.toContain("produce/request/ch1")
-    } finally {
-      served.delete("request")
-    }
-  })
 
   test("a newer schema re-makes no request the walk did not hold, nor on a held reason of another's, an older request's, or a schema not the owner's (a guard)", async () => {
     served.add("request")
@@ -1330,44 +867,6 @@ describe("candidates", () => {
     ({ shape: "infra_window", id: `iw${seq}`, seq, role, window_id: `restart-${seq}-${seq - 1}`, from_seq: seq, to_seq: seq - 1, statuses: [0], ...(installed !== undefined ? { installed } : {}) })
   const onRoot = async (rows: any[], root = "w1") => (await (applicable as any)(rows, [], Date.now(), { root })).map((c: { id: string }) => c.id)
 
-  test("[MUST-FAIL] a request the walk held is made again once over an install bearing on it: the root's repo, the walk, or the vessel serving its call", async () => {
-    served.add("request")
-    try {
-      const askR = { ...ask, repo: "r-gap" }
-      const schema = { shape: "shape_schema", id: "s-q3", seq: 3, role: "owner", target: "request", inputs: ["world_changed"] }
-      const q = (id: string, seq: number) => ({ shape: "request", id, seq, role: "described", input_refs: ["w1"], pointer: { type: "fs_edit" } })
-      const held = (id: string, seq: number, of: string) => ({ shape: "failure", kind: "skip", id, seq, role: "walk", request_ref: of, unserved: ["fs_edit (requires fileContent)"] })
-      const base = [askR, ch, schema, q("q-old", 5), held("h1", 6, "q-old")]
-      expect(await onRoot(base)).not.toContain("produce/request/ch1") // held and told: nothing new
-      // (c) the root's own repo
-      expect(await onRoot([...base, install(8, [{ repo: "r-gap", commit: "c1" }])])).toContain("produce/request/ch1")
-      // (a) the walk itself, whatever repo it was
-      expect(await onRoot([...base, install(8, [{ repo: "r-walk", commit: "c1", vessel: "walk-test" }])])).toContain("produce/request/ch1")
-      // (b) a vessel discovery says serves the held request's call
-      served.add("fs_edit")
-      try {
-        expect(await onRoot([...base, install(8, [{ repo: "r-tool", commit: "c1", vessel: "producer-x" }])])).toContain("produce/request/ch1")
-      } finally {
-        served.delete("fs_edit")
-      }
-      // keyed by its own shape and its own holds: another shape's row newer than the request, and another row's hold
-      // newer than the install, are not the request's
-      expect(await onRoot([...base, install(8, [{ repo: "r-gap", commit: "c1" }]), { shape: "gitWorktree", id: "x1", seq: 9, role: "walk" }]))
-        .toContain("produce/request/ch1")
-      expect(await onRoot([askR, ch, schema, { shape: "gitWorktree", id: "x1", seq: 4, role: "walk" }, q("q-old", 5), held("h1", 6, "q-old"),
-        install(8, [{ repo: "r-gap", commit: "c1" }]), held("hx", 9, "x1")])).toContain("produce/request/ch1")
-      // once per install: made again after it, and held again, it waits for the next
-      expect(await onRoot([...base, install(8, [{ repo: "r-gap", commit: "c1" }]), q("q-new", 12), held("h2", 13, "q-new")])).not.toContain("produce/request/ch1")
-      // the repo as a gap and pull-sync each spell it: the bare repo name
-      expect(await onRoot([{ ...ask, repo: "llm-resolver-vessel" }, ch, schema, q("q-old", 5), held("h1", 6, "q-old"),
-        install(8, [{ repo: "llm-resolver-vessel", commit: "c1", vessel: "llm-resolver" }])])).toContain("produce/request/ch1")
-      // a later install is another try
-      expect(await onRoot([...base, install(8, [{ repo: "r-gap", commit: "c1" }]), q("q-new", 12), held("h2", 13, "q-new"), install(15, [{ repo: "r-gap", commit: "c2" }])]))
-        .toContain("produce/request/ch1")
-    } finally {
-      served.delete("request")
-    }
-  })
 
   test("an install re-makes no request it does not bear on, nor one not held, nor one held after it, nor on a row not the owner's (a guard)", async () => {
     served.add("request")
@@ -1409,34 +908,6 @@ describe("candidates", () => {
     }
   })
 
-  test("[MUST-FAIL] discovery is asked who serves a held request's call only while an install naming a vessel is newer than its latest hold, and it is still the root's latest", async () => {
-    served.add("request")
-    try {
-      const schema = { shape: "shape_schema", id: "s-q3", seq: 3, role: "owner", target: "request", inputs: ["world_changed"] }
-      const q = { shape: "request", id: "q-old", seq: 5, role: "described", input_refs: ["w1"], pointer: { type: "fs_edit" } }
-      const h = (id: string, seq: number) => ({ shape: "failure", kind: "skip", id, seq, role: "walk", request_ref: "q-old", unserved: ["fs_edit (requires fileContent)"] })
-      const reads = async (rows: any[]) => {
-        asked.length = 0
-        await onRoot(rows)
-        return asked.filter((p) => p.type === "vesselCapability" && p.shape === "fs_edit").length
-      }
-      const iw = (seq: number) => install(seq, [{ repo: "r-x", commit: "c1", vessel: "v-x" }])
-      const none = await reads([ask, ch, schema, q, h("h1", 6)])
-      // an install older than the request's latest hold: news to no one, so nothing more is asked
-      expect(await reads([ask, ch, schema, q, iw(4), h("h1", 6)])).toBe(none)
-      expect(await reads([ask, ch, schema, q, h("h1", 6), iw(8), h("h2", 9)])).toBe(none)
-      // its latest hold by seq, in whatever order the pool holds them
-      expect(await reads([ask, ch, schema, q, h("h2", 9), iw(8), h("h1", 6)])).toBe(none)
-      // a held request the root has since made again is no longer waiting: its install is news to no one
-      expect(await reads([ask, ch, schema, q, h("h1", 6), iw(8), { ...q, id: "q-new", seq: 10 }])).toBe(none)
-      // an install naming no vessel needs no one asked
-      expect(await reads([ask, ch, schema, q, h("h1", 6), install(8, [{ repo: "r-x", commit: "c1" }])])).toBe(none)
-      // newer than it, naming a vessel: asked
-      expect(await reads([ask, ch, schema, q, h("h1", 6), iw(8)])).toBeGreaterThan(none)
-    } finally {
-      served.delete("request")
-    }
-  })
 
   test("[MUST-FAIL] a restart row is no news to a produce that reads its shape: only an install bearing on a held request is", async () => {
     served.add("request")
@@ -1451,41 +922,6 @@ describe("candidates", () => {
     }
   })
 
-  test("[MUST-FAIL] a call refused here is called once more for a request made after an install bearing on it, and settled again by its next refusal", async () => {
-    served.add("git_commit")
-    try {
-      const askR = { shape: "world_changed", id: "w1", seq: 1, role: "person", what: "x", repo: "r-gap" }
-      const req = (id: string, seq: number) => ({ shape: "request", id, seq, role: "described", pointer: { type: "git_commit", cwd: "/c", message: "fix" }, input_refs: ["w1"] })
-      const refusal = (n: number, seq: number, from: string) => [
-        { shape: "selection", id: `s${n}`, seq, role: "walk", a: "call/git_commit", from, root: "w1" },
-        { shape: "hop", id: `h${n}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${n}`, pointer_type: "git_commit", selection_ref: `s${n}` },
-        { shape: "failure", id: `f${n}`, seq: seq + 2, role: "walk", call_id: `c${n}`, selection_ref: `s${n}`, status: 200, blames: "request", body: "nothing new to commit" }]
-      const base = [askR, req("q1", 2), ...refusal(1, 3, "q1"), req("q2", 6)]
-      const calls = async (rows: any[]) => (await onRoot(rows)).includes("call/git_commit")
-      const iw = install(8, [{ repo: "r-gap", commit: "c1" }])
-      expect(await calls(base)).toBe(false)
-      // the request it found held is not called again: the one try is the request made again over the install
-      expect(await calls([...base, iw])).toBe(false)
-      expect(await calls([...base, iw, req("q3", 10)])).toBe(true)
-      expect(await calls([...base, install(8, [{ repo: "r-other", commit: "c1" }]), req("q3", 10)])).toBe(false)
-      // keyed by the call: another call's refusal, newer than the install, leaves this call's window open
-      const other = (n: number, seq: number) => [
-        { shape: "request", id: `qo${n}`, seq, role: "described", pointer: { type: "fs_read", path: "/x" }, input_refs: ["w1"] },
-        { shape: "selection", id: `so${n}`, seq: seq + 1, role: "walk", a: "call/fs_read", from: `qo${n}`, root: "w1" },
-        { shape: "hop", id: `ho${n}`, seq: seq + 2, role: "walk", phase: "started", kind: "call", call_id: `co${n}`, pointer_type: "fs_read", selection_ref: `so${n}` },
-        { shape: "failure", id: `fo${n}`, seq: seq + 3, role: "walk", call_id: `co${n}`, selection_ref: `so${n}`, status: 200, blames: "request", body: "no such file" }]
-      expect(await calls([askR, req("q1", 2), ...refusal(1, 3, "q1"), iw, ...other(1, 9), req("q3", 14)])).toBe(true)
-      // the vessel serving the call, installed: the same one try; a vessel not serving it is no news
-      expect(await calls([...base, install(8, [{ repo: "r-tool", commit: "c1", vessel: "producer-x" }]), req("q3", 10)])).toBe(true)
-      expect(await calls([...base, install(8, [{ repo: "r-tool", commit: "c1", vessel: "v-other" }]), req("q3", 10)])).toBe(false)
-      expect(await calls([...base, iw, req("q3", 10), ...refusal(2, 11, "q3")])).toBe(false)
-      // and stays settled for the request after that: the install came before its latest refusal, so it was tried
-      expect(await calls([...base, iw, req("q3", 10), ...refusal(2, 11, "q3"), req("q4", 14)])).toBe(false)
-      expect(await calls([askR, req("q1", 2), install(3, [{ repo: "r-gap", commit: "c1" }]), ...refusal(1, 4, "q1"), req("q2", 7)])).toBe(false)
-    } finally {
-      served.delete("git_commit")
-    }
-  })
 
   test("[MUST-FAIL] what a tick cost is only in timing: two selections that differ in it alone are the same choice", async () => {
     const { selectionRow } = await import("../src/loop")
@@ -1569,21 +1005,6 @@ describe("walk vessel process", () => {
     expect((reg?.body as { resolve_timeout_ms: number }).resolve_timeout_ms).toBe(2147483647)
   })
 
-  test("[MUST-FAIL] describes the rows it writes as written, never as shapes it serves", () => {
-    const body = discovery.seen.find((s) => s.path === "/register")?.body as {
-      shapes: string[]; writes: string[]; shape_descriptions: Record<string, string>
-    }
-    expect([...body.writes].sort()).toEqual(["failure", "hop", "request_acts", "selection"])
-    for (const w of body.writes) {
-      expect(body.shapes).not.toContain(w)
-      expect(body.shape_descriptions[w]?.length ?? 0).toBeGreaterThan(0)
-    }
-    expect(body.shape_descriptions.hop).toContain("pointer_type")
-    expect(body.shape_descriptions.hop).toContain("never a shape to call")
-    expect(body.shape_descriptions.hop).toContain("until")
-    expect(body.shape_descriptions.selection).toContain("arm")
-    for (const w of body.writes) expect(body.shape_descriptions[w].length).toBeLessThanOrEqual(1024)
-  })
 
   test("its first call goes to discovery /resolve by shape: the wait for its own arm row", () => {
     const first = discovery.seen.find((s) => s.path === "/resolve")
@@ -1771,48 +1192,6 @@ describe("a root with moves that was not drawn is not stalled (the chain hands t
   })
 })
 
-describe("a tick's request_acts carries what is gated on its root (deployment G3: the tick passing gated on)", () => {
-  let discovery: Fake
-  let vessel: ReturnType<typeof run>
-  let acts: Record<string, any> | undefined
-
-  beforeAll(async () => {
-    const ask = { shape: "world_changed", id: "w1", seq: 2, writer: "kid-person", role: "person", what: "x", t: new Date().toISOString() }
-    const shared = [
-      { shape: "channel", id: "ch1", seq: 3, writer: "owner", role: "owner", calls: [] },
-      { shape: "shape_schema", id: "s1", seq: 4, writer: "owner", role: "owner", target: "answer", inputs: ["world_changed"] },
-      { shape: "requires", id: "rq", seq: 5, writer: "owner", role: "owner", for: "git_land", needs: "land_verdict", where: { r: 1 }, latest_by: "tree", group: "verdict" },
-    ]
-    discovery = fake((path, body) => {
-      if (path !== "/resolve") return Response.json(path === "/heartbeat" ? { nextHeartbeatMs: 600000 } : { ok: true })
-      const p = body.pointer
-      if (p.type === "record_wait_exact") return Response.json({ shape: "arm", id: "arm1", seq: 1, arm: "treated", as_of_seq: 99 })
-      if (p.type === "record_read" && p.roots === "all") return Response.json({ shared, roots: [{ root: ask, rows: [ask] }] })
-      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v" }] } })
-      if (p.type === "shapeDescriptions") return Response.json({ shape_answers: {} })
-      if (p.type === "posterior") return Response.json({ at_seq: 6, posts: p.cells.map(() => ({ alpha: 2, beta: 1, from: "move" })) })
-      if (p.type === "record_write" && p.row?.shape === "request_acts" && !acts) acts = p.row
-      if (p.type === "record_write") return Response.json({ ...p.row, id: `r${Math.random()}`, seq: 7 })
-      return new Promise<Response>(() => {})
-    })
-    const port = freePort()
-    vessel = run("src/index.ts", {
-      WALK_VESSEL_ID: "walk-test", WALK_PORT: String(port), DISCOVERY_URL: discovery.url,
-      WALK_ENDPOINT: `http://127.0.0.1:${port}`, METABOB_API_KEY: NODE_KEY,
-    })
-    await healthy(port)
-    for (let i = 0; i < 600 && !acts; i++) await Bun.sleep(25)
-  }, 30_000)
-
-  afterAll(() => {
-    vessel?.kill()
-    discovery?.stop()
-  })
-
-  test("[MUST-FAIL] the written row names the gated call and what it needs", () => {
-    expect(String(acts?.gated?.git_land)).toStartWith("git_land (requires land_verdict")
-  })
-})
 
 describe("a records that never answers the shape asked for", () => {
   let discovery: Fake

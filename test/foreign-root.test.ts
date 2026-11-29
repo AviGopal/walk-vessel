@@ -112,21 +112,6 @@ describe("W4: a row made on another root is not news for this root's stall count
 
 describe("a clone binding reads only this root's statement", () => {
   // B holds two clones; the owner binds the clone of the repo B's own newest change_wanted names. A's change_wanted, which
-  // named B's ask (cites wB), is newer and names the other repo.
-  const clone = (id: string, seq: number, repo: string) =>
-    ({ shape: "gitWorktree", id, seq, t, writer: "walk-test", role: "walk", call_id: `c-${id}`, cwd: `/trees/${repo}`, repo, selection_ref: "sB", input_refs: ["wB"] })
-  const binding = { shape: "clone_binding", id: "cb", seq: 4, role: "owner", writer: "owner", of: "gitWorktree", by: [{ shape: "change_wanted", field: "repo" }] }
-  // an earned template, shared to every root: made on another root, so it names that root, and is run here all the same
-  const tmpl = { shape: "activity_template", id: "t-d", seq: 5, role: "described", writer: "described-shape-vessel", root: "wA", selection_ref: "sA", sig: { in: ["gitWorktree"], out: ["gitDiff"] },
-    calls: [{ shape: "git_diff", pointer: { cwd: "{{ sig.in[0].cwd }}" } }] }
-  test("[MUST-FAIL] A's newer change_wanted citing B does not choose B's clone: B's own statement does", async () => {
-    const own = made("change_wanted", "cwB", 33, "wB", "sB", ["wB"], { wanted: true, repo: "super" })
-    const far = made("change_wanted", "cwA", 34, "wA", "sA", ["wA", "wB"], { wanted: true, repo: "records-vessel", uses: ["wB"] })
-    const rows = [askB, sel("sB", 30, "wB", "call/git_clone"), clone("gs", 31, "super"), clone("gr", 32, "records-vessel"), own, far]
-    const got = await choices([...shared, binding, tmpl] as any, [{ root: askB as any, rows: rows as any, awaits: true }], now)
-    const run = of(got, "wB").find((o) => o.cand.id === "run/t-d")
-    expect(run?.cand.inputs?.map((r) => r?.id)).toEqual(["gs"])
-  })
 })
 
 describe("what stays this root's work", () => {

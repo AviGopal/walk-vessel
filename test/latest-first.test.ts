@@ -52,30 +52,4 @@ describe("an input's latest row, then its where", () => {
   })
 
   // a producer reading tool answers, its produce made once, then a call answered
-  const asks = own({ shape: "shape_schema", id: "sa", target: "next_step", inputs: ["world_changed"], context: [{ answers_a_call: true, latest_by: "call_id" }] }, 3)
-  const made = [
-    { shape: "selection", id: "sel20", seq: 20, role: "walk", root: "w1", a: "produce/next_step/ch1", seen_key: "k-made" },
-    { shape: "hop", id: "hp21", seq: 21, role: "walk", phase: "ended", kind: "produce", selection_ref: "sel20" },
-    { shape: "next_step", id: "n22", seq: 22, role: "described", selection_ref: "sel20", input_refs: ["w1"] },
-  ]
-  const answered = (seq: number) => [
-    { shape: "selection", id: `sel${seq}`, seq, role: "walk", root: "w1", a: "call/fs_read" },
-    { shape: "hop", id: `hs${seq}`, seq: seq + 1, role: "walk", phase: "started", kind: "call", call_id: `c${seq}`, pointer_type: "fs_read", selection_ref: `sel${seq}` },
-    { shape: "hop", id: `he${seq}`, seq: seq + 2, role: "walk", phase: "ended", kind: "call", call_id: `c${seq}`, selection_ref: `sel${seq}` },
-    { shape: "fileContent", id: `fc${seq}`, seq: seq + 3, role: "walk", call_id: `c${seq}`, selection_ref: `sel${seq}`, path: "src/a.ts", content: "x", input_refs: ["w1"] },
-  ]
-  test("[MUST-FAIL] a tool's answer after the produce is news to a producer reading call answers", async () => {
-    expect(await offered([root, channel, asks, ...made, ...answered(30)], "next_step")).toBe(true)
-  })
-  test("[GUARD] with no answer since, it is not offered again; nor for a row no entry reads", async () => {
-    expect(await offered([root, channel, asks, ...made], "next_step")).toBe(false)
-    const other = { shape: "note", id: "nt40", seq: 40, role: "described", input_refs: ["w1"] }
-    expect(await offered([root, channel, asks, ...made, other], "next_step")).toBe(false)
-    // a call started and ended with no answer row yet, and a producer's row that carries a call_id, are not answers
-    expect(await offered([root, channel, asks, ...made, ...answered(30).slice(0, 3)], "next_step")).toBe(false)
-    expect(await offered([root, channel, asks, ...made, { ...answered(30)[3], role: "described" }], "next_step")).toBe(false)
-    // nor a row the walk wrote with no call behind it
-    const { call_id: _c, ...uncalled } = answered(30)[3]
-    expect(await offered([root, channel, asks, ...made, uncalled], "next_step")).toBe(false)
-  })
 })

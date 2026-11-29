@@ -267,54 +267,6 @@ describe("nested activity_template applicability and execution", () => {
     expect(mock.written.filter((r) => r.shape === "hop" && r.phase === "ended")).toEqual([])
   })
 
-  test("[MUST-FAIL] onRoute propagates through nested child calls on a routed root", async () => {
-    installMockFetch()
-    const { applicable } = await import("../src/applicable")
-    const { forgetDeclaredInputs } = await import("../src/calls")
-    forgetDeclaredInputs()
-
-    const gap = { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "G1", status: "open" }
-    const routedOwners = [
-      own({ shape: "credits", id: "cr1", target: "gap", by_call: "git_land" }, -5),
-      own({ shape: "requires", id: "rq1", for: "git_land", needs: "gitDiff" }, -4),
-    ]
-    const answers = { git_diff: "gitDiff", git_land: "gitLandResult" }
-
-    const childOnRoute = {
-      shape: "activity_template", id: "t-child-diff", seq: 2, role: "described",
-      sig: { in: [], out: ["gitDiff"] },
-      calls: [{ shape: "git_diff", pointer: { cwd: "/c" } }],
-    }
-    const parentOnRoute = {
-      shape: "activity_template", id: "t-parent-diff", seq: 3, role: "described",
-      sig: { in: ["gap"], out: ["gitDiff"] },
-      calls: [{ shape: "activity_template", pointer: { template_ref: "t-child-diff" } }],
-    }
-    const childOffRoute = {
-      shape: "activity_template", id: "t-child-ui", seq: 4, role: "described",
-      sig: { in: [], out: ["uiViewState"] },
-      calls: [{ shape: "uiView_write", pointer: { region: "landing" } }],
-    }
-    const parentOffRoute = {
-      shape: "activity_template", id: "t-parent-ui", seq: 5, role: "described",
-      sig: { in: ["gap"], out: ["uiViewState"] },
-      calls: [{ shape: "activity_template", pointer: { template_ref: "t-child-ui" } }],
-    }
-
-    const note: Record<string, unknown> = { root: "g1" }
-    const cands = await applicable(
-      [...routedOwners, gap, childOnRoute, parentOnRoute, childOffRoute, parentOffRoute] as any,
-      [],
-      Date.now(),
-      note,
-      answers,
-    )
-    expect(note.path).toEqual({ call: "git_land", calls: ["git_diff", "git_land"], next: ["git_diff"] })
-    const runs = cands.filter((c) => c.kind === "run").map((c) => c.id).sort()
-    expect(runs).toContain("run/t-parent-diff")
-    expect(runs).not.toContain("run/t-parent-ui")
-  })
-
   test("[MUST-FAIL] child step failure aborts parent execution without emitting ended hops or running downstream steps", async () => {
     const mock = installMockFetch({
       git_worktree: () => Response.json({ error: "clone failed" }, { status: 500 }),

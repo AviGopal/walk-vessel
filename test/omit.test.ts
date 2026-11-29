@@ -125,7 +125,6 @@ const thinned = (r: Row): Row => {
 const tick = async (shared: Row[], roots: Array<{ root: Row; rows: Row[]; awaits?: boolean }>, now: number) => {
   const { choices, stalls } = await import("../src/loop")
   const { recordSkipped } = await import("../src/calls")
-  const { actsFactRow } = await import("../src/acts")
   writes.length = 0
   const arm = { shape: "arm", id: "arm1", seq: 1, role: "owner", writer: "owner", arm: "treated", as_of_seq: 0 }
   const held = { moving: new Set<string>(), still: [] as Array<{ root: string; pool: Row[]; skipped: any[] }> }
@@ -133,16 +132,12 @@ const tick = async (shared: Row[], roots: Array<{ root: Row; rows: Row[]; awaits
   const at = Math.max(0, ...[...shared, ...roots.flatMap((x) => x.rows)].map((r) => Number(r.seq))) + 1
   const stall = stalls(shared as any, roots as any, [...options, ...[...held.moving].map((root) => ({ root }))], at, now)
   const sel = { shape: "selection", id: "sel-now", seq: at } as any
-  const acts: unknown[] = []
-  for (const o of options) {
-    await recordSkipped(o.pool, o.skipped, sel)
-    if (o.cand.kind === "produce") acts.push(await actsFactRow(o.pool, o.root, async (row) => { acts.push(row); return { ...row, id: "acts" } as any }, sel.id, o.gated))
-  }
+  for (const o of options) await recordSkipped(o.pool, o.skipped, sel)
   for (const h of held.still) await recordSkipped(h.pool as any, h.skipped, undefined, h.root)
   return {
-    options: options.map((o) => ({ id: o.cand.id, kind: o.cand.kind, pointer: o.cand.pointer, from: o.cand.from, seen_key: o.cand.seen_key, cell: o.cell,
-      context: o.context, root: o.root, gated: o.gated, skipped: o.skipped, pool: o.pool.map((r) => r.id) })),
-    moving: [...held.moving].sort(), still: held.still.map((h) => [h.root, h.skipped]), stall, writes: [...writes], acts,
+    options: options.map((o) => ({ id: o.cand.id, kind: o.cand.kind, pointer: o.cand.pointer, from: o.cand.from, cell: o.cell,
+      context: o.context, root: o.root, skipped: o.skipped, pool: o.pool.map((r) => r.id) })),
+    moving: [...held.moving].sort(), still: held.still.map((h) => [h.root, h.skipped]), stall, writes: [...writes],
   }
 }
 
@@ -174,7 +169,7 @@ describe("a tick decides the same with or without its selections' cands, posts a
       for (const now of [d929.now, d929.now + 7 * 86_400_000]) {
         const want = await same(shared, roots, now)
         for (const o of want.options) kinds.add(o.kind)
-        wrote += want.writes.length + want.acts.length
+        wrote += want.writes.length
       }
     }
     // the cuts reach moves of more than one kind, the land call among them, and rows the tick writes

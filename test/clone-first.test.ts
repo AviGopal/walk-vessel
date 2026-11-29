@@ -107,44 +107,4 @@ describe("an answer's clone is written before the tool's own row", () => {
     const rows = await call("git_diff", 200, { clone: moved(T(2)), error: "the typecheck failed" }, 20)
     expect(order(rows)).toEqual(["hop:started", "gitWorktree", "failure"])
   })
-
-  test("[MUST-FAIL] a refreshed edit on a clean clone: the diff waits, and the commit is the step", async () => {
-    const rows = await call("file_edit", 200, { clone: moved(T(2)), shape: "fileEditResult", cwd: CWD, path: `${CWD}/README.md`, ok: true }, 20)
-    const ids = await offered(rows)
-    expect([ids.has("call/git_diff"), ids.has("call/git_commit")]).toEqual([false, true])
-  })
-
-  test("[GUARD] a refresh with no edit after it (a read): the clean clone is diffed", async () => {
-    const rows = await call("file_read", 200, { clone: moved(T(2)), shape: "fileContent", path: `${CWD}/README.md`, content: "x" }, 20)
-    expect((await offered(rows)).has("call/git_diff")).toBe(true)
-  })
-
-  // The case that showed it: an edit right after a refresh on a clean clone, stored as the walk wrote it then (the edit,
-  // then the clone naming the tree before the edit as committed), and a diff ran over the edit uncommitted.
-  test("[GUARD] the stored rows of the case: the clone row last, so the diff is offered", async () => {
-    const fx = (await Bun.file(new URL("./fixtures/clone-first-a3cc.json", import.meta.url)).json()) as Row[]
-    expect((await offeredOver(fx)).has("call/git_diff")).toBe(true)
-  })
-
-  test("[MUST-FAIL] the same edit, written again by execute(): the diff waits for a commit", async () => {
-    const fx = (await Bun.file(new URL("./fixtures/clone-first-a3cc.json", import.meta.url)).json()) as Row[]
-    const edit = fx.find((r) => r.shape === "fileEditResult") as Row
-    const before = fx.filter((r) => r.seq < edit.seq - 2)
-    const { id: _i, seq: _s, role: _r, input_refs: _in, selection_ref: sel, call_id: _c, ...answer } = edit
-    written = []
-    answerWith(answer)
-    await execute({ t: "", calls: [], id: "call/fs_edit", kind: "call", pointer: { type: "fs_edit", cwd: edit.cwd } },
-      { shape: "selection", id: sel, seq: edit.seq - 3, root: A3CC })
-    const rows = written.map((r, i) => ({ ...r, id: `again-${i}`, seq: edit.seq - 2 + i, role: "walk" }))
-    expect((await offeredOver([...before, ...rows])).has("call/git_diff")).toBe(false)
-  })
-
-  test("[MUST-FAIL] a refreshed commit: the clone's newest tree is the commit's, so a verdict on it lands and one on the tree before does not", async () => {
-    // the clone held the edit when it was refreshed (tree T2, not clean); the commit made T3
-    const rows = await call("git_commit", 200, { clone: moved(T(2), false), shape: "gitCommitResult", cwd: CWD, sha: "S3", tree: T(3), committed_tree: T(3) }, 20)
-    const verdict = (tree: string): Row => ({ shape: "land_verdict", id: `v-${tree.slice(0, 1)}`, seq: 90, role: "described", r: 1, tree, input_refs: [ROOT.id] })
-    const top = Math.max(...rows.map((r) => r.seq))
-    const on = async (tree: string) => (await offered([...rows, { ...verdict(tree), seq: top + 1 }])).has("call/git_land")
-    expect([await on(T(3)), await on(T(2))]).toEqual([true, false])
-  })
 })

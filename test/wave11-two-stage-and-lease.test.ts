@@ -23,6 +23,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
   const prevEnv = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
   let applicable: typeof import("../src/applicable").applicable
   let choose: typeof import("../src/loop").choose
+  let selectionRow: typeof import("../src/loop").selectionRow
   let nextLeaseState: typeof import("../src/loop").nextLeaseState
   let rootPriorityWeight: typeof import("../src/loop").rootPriorityWeight
   let forgetDeclaredInputs: typeof import("../src/calls").forgetDeclaredInputs
@@ -39,7 +40,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
       METABOB_API_KEY: "test-node-key",
     })
     ;({ applicable } = await import("../src/applicable"))
-    ;({ choose, nextLeaseState, rootPriorityWeight } = await import("../src/loop"))
+    ;({ choose, selectionRow, nextLeaseState, rootPriorityWeight } = await import("../src/loop"))
     ;({ forgetDeclaredInputs, shapeAnswers, recordSkipped } = await import("../src/calls"))
   })
 
@@ -67,6 +68,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
         return Response.json({
           shape_answers: { git_land: "gitLand", gap_recheck: "gapObservation" },
           shape_inputs: {
+            git_worktree: { required: ["repo"], properties: { repo: { type: "string" } } },
             git_land: { required: ["cwd"], properties: { cwd: { type: "string" } } },
             gap_recheck: { required: ["call_id"], properties: { call_id: { type: "string" } } },
           },
@@ -93,12 +95,12 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     }
   })
 
-  test("[MUST-FAIL] requires + x-max-age-s gates produce activity_template on fresh keeps_up: true stability row", async () => {
+  test("[MUST-FAIL] requires gates produce activity_template on x-max-age-s + keeps_up: true stability row and recordSkipped writes produce_target", async () => {
     forgetDeclaredInputs()
     await shapeAnswers()
     const now = Date.parse("2026-11-28T12:00:00Z")
-    const freshT = new Date(now - 600_000).toISOString() // 600s old (< 7200s)
-    const staleT = new Date(now - 9000_000).toISOString() // 9000s old (> 7200s)
+    const freshT = new Date(now - 600_000).toISOString()
+    const staleT = new Date(now - 9000_000).toISOString()
     const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
     const tplSchema = row("shape_schema", "owner", {
       target: "activity_template",
@@ -122,10 +124,10 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
 
     // 2. keeps_up: false -> held
     const stFalse = row("stability", "records", { keeps_up: false, window_end_t: freshT })
-    const skFalse: any[] = []
+    const skFalse: Skipped[] = []
     const cFalse = await applicable([...basePool, stFalse], skFalse, now, { root: ask.id }, {})
     expect(cFalse.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(false)
-    expect(skFalse.some((s) => s.id === "activity_template")).toBe(true)
+    expect(skFalse.some((s) => s.id === "activity_template" && s.of === "produce")).toBe(true)
 
     // 3. Stale window_end_t (> 7200s) -> held even when keeps_up: true
     const stStale = row("stability", "records", { keeps_up: true, window_end_t: staleT })
@@ -134,7 +136,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     expect(cStale.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(false)
     expect(skStale.some((s) => s.id === "activity_template" && s.of === "produce")).toBe(true)
 
-    // 4. Numeric epoch-ms window_end_t works identically (fresh -> offered, stale -> held) and recordSkipped writes produce_target cleanly
+    // 4. Numeric epoch-ms window_end_t works identically and recordSkipped writes produce_target cleanly
     const stFreshNum = row("stability", "records", { keeps_up: true, window_end_t: now - 600_000 })
     const cFreshNum = await applicable([...basePool, stFreshNum], [], now, { root: ask.id }, {})
     expect(cFreshNum.some((c) => c.id.startsWith("produce/activity_template/"))).toBe(true)
@@ -144,36 +146,48 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     await applicable([...basePool, stStaleNum], skNum, now, { root: ask.id }, {})
     const sel = row("selection", "walk", { arm: "treated", cell: "c", root: ask.id })
     await recordSkipped([], [...skNum, ...skNum], sel)
-    expect(postedWrites.length).toBe(1) // deduplicated duplicate target in one call
+    expect(postedWrites.length).toBe(1)
     expect(postedWrites[0]?.produce_target).toBe("activity_template")
     expect(postedWrites[0]?.template_ref).toBeUndefined()
     expect(postedWrites[0]?.input_refs).toEqual([sel.id])
   })
 
-  test("[MUST-FAIL] clean zero-LLM stop on gap roots after wanted: false and on-route gap_recheck chaining after gitLand", async () => {
+  test("[MUST-FAIL] clean zero-LLM stop on gap roots after wanted: false, x-pointer requires gating, and frontier dedup on selectionRow", async () => {
     forgetDeclaredInputs()
     const answers = await shapeAnswers()
     const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
     const reqGapSchema = row("shape_schema", "owner", { target: "request", variant: "gap", inputs: ["gap"], schema: { type: "object" } })
     const cwSchema = row("shape_schema", "owner", { target: "change_wanted", variant: "unscoped", inputs: ["gap"], schema: { type: "object" } })
-    const credGap = row("credits", "owner", { target: "gap", by_call: "git_land" })
-    const reqLand = row("requires", "owner", { for: "git_land", needs: "gap", where: { status: "open" }, latest_by: "gap_id" })
+    const reqWorktreeGap = row("requires", "owner", { for: "git_worktree", needs: "gap", where: { status: "open", repo: { "x-pointer": "repo" } }, latest_by: "gap_id", group: "why" })
     const reqRecheckLand = row("requires", "owner", { for: "gap_recheck", needs: "gitLand", where: { call_id: { "x-pointer": "call_id" } }, latest_by: "call_id", group: "landed" })
     const gap = row("gap", "detector", { gap_id: "g-route", status: "open", repo: "demo" })
     const cwFalse = row("change_wanted", "described", { wanted: false, root: gap.id, input_refs: [gap.id] })
 
     // 1. wanted: false suppresses produce/request/gap
-    const cStopped = await applicable([ch, reqGapSchema, cwSchema, credGap, reqLand, gap, cwFalse], [], Date.now(), { root: gap.id }, answers)
+    const cStopped = await applicable([ch, reqGapSchema, cwSchema, gap, cwFalse], [], Date.now(), { root: gap.id }, answers)
     expect(cStopped.some((c) => c.id.startsWith("produce/request/gap/"))).toBe(false)
 
-    // 2. gitLand frontier after wanted: true chains call/gap_recheck ON-ROUTE (no off_path: true)
+    // 2. x-pointer resolves request pointer repo for git_worktree (matching repo offered, mismatch held)
+    const reqMatch = row("request", "described", { pointer: { type: "git_worktree", repo: "demo" }, root: gap.id })
+    const reqWrong = row("request", "described", { pointer: { type: "git_worktree", repo: "other" }, root: gap.id })
+    const cWtMatch = await applicable([ch, reqWorktreeGap, gap, reqMatch], [], Date.now(), { root: gap.id }, answers)
+    expect(cWtMatch.some((c) => c.id === "call/git_worktree")).toBe(true)
+    const cWtWrong = await applicable([ch, reqWorktreeGap, gap, reqWrong], [], Date.now(), { root: gap.id }, answers)
+    expect(cWtWrong.some((c) => c.id === "call/git_worktree")).toBe(false)
+
+    // 3. gitLand frontier chains call/gap_recheck once, and selectionRow records frontier to prevent infinite re-offer
     const cwTrue = row("change_wanted", "described", { wanted: true, repo: "demo", root: gap.id, input_refs: [gap.id] })
     const landAns = row("gitLand", "walk", { call_id: "c-land-9", repo: "demo", head: "a".repeat(40), root: gap.id, input_refs: [gap.id] })
     const seen: Seen = { root: gap.id }
-    const cRecheck = await applicable([ch, reqGapSchema, cwSchema, credGap, reqLand, reqRecheckLand, gap, cwTrue, landAns], [], Date.now(), seen, answers)
+    const cRecheck = await applicable([ch, reqGapSchema, cwSchema, reqRecheckLand, gap, cwTrue, landAns], [], Date.now(), seen, answers)
     const rc = cRecheck.find((c) => c.id === "call/gap_recheck")
     expect(rc).toBeDefined()
-    expect(rc!.off_path).toBeUndefined()
+    expect(rc!.frontier).toEqual({ id: landAns.id, shape: "gitLand" })
+    const selBuilt = selectionRow("treated", [{ cand: rc!, context: ["gap_id:g-route"], cell: "call/gap_recheck|gap", root: gap.id, pool: [], skipped: [] }], { at_seq: 10, posts: [{ alpha: 1, beta: 1 }] }, 7, 0, { episodes_ms: 1, episodes_reads: 1, choices_ms: 1, posterior_ms: 1, posterior_reads: 1, draw_ms: 1, cands: 1, cells: 1 })
+    expect(selBuilt.frontier).toEqual({ id: landAns.id, shape: "gitLand" })
+    const selRow = row("selection", "walk", { ...selBuilt, root: gap.id })
+    const cAfterSel = await applicable([ch, reqGapSchema, cwSchema, reqRecheckLand, gap, cwTrue, landAns, selRow], [], Date.now(), { root: gap.id }, answers)
+    expect(cAfterSel.some((c) => c.id === "call/gap_recheck")).toBe(false)
   })
 
   test("[MUST-FAIL] two-stage choose() prevents multi-channel dilution across identical logical moves", () => {
