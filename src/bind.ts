@@ -44,7 +44,7 @@ export const bind = (value: unknown, scope: Scope): Bound => {
 }
 
 export const inputsOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string): Array<Row | undefined> => sigIn.map((shape) => {
-  const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && r.writer === walk && typeof r.call_id === "string" && [r.input_refs].flat().map(String).includes(root)).sort((a, b) => a.seq - b.seq)
+  const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
   const rows = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(rows.map((r) => r.repo).filter((x) => typeof x === "string"))
   return repos.size <= 1 ? rows.at(-1) : repo === undefined ? undefined : rows.filter((r) => r.repo === repo).at(-1)
 })

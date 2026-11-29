@@ -111,4 +111,18 @@ describe("Wave 10D — root priority, lease continuity, operational gaps, sig.ou
     const overdue = [{ root: { id: "g1", seq: 10, role: "detector" } as any, rows: [], dues: [now - 1] }]
     expect(nextLeaseState({ root: "g1", remaining: 5, seenPersonMaxSeq: 0 }, overdue, options, 8, now).activeLease).toBeUndefined()
   })
+
+  test("[MUST-FAIL] rootPriorityWeight boosts a root offering a due rhythm candidate over ordinary idle weight", async () => {
+    const { rootPriorityWeight } = await import("../src/loop")
+    const rPosts = new Map([["arm", { alpha: 1, beta: 1 }], ["gap-1", { alpha: 1, beta: 1 }]])
+    const rMetas = new Map([["arm", { role: "owner", demandCount: 0, remSteps: 2 }], ["gap-1", { role: "detector", demandCount: 0, remSteps: 2 }]])
+    const pList = [{ alpha: 1, beta: 1 }, { alpha: 1, beta: 1 }]
+    const withRhythm = [
+      { root: "arm", cand: { id: "run/tpl", rhythm: true } as any },
+      { root: "gap-1", cand: { id: "produce/request/gap" } as any },
+    ]
+    const wRhythm = rootPriorityWeight(withRhythm, pList, "arm", 1, rPosts, rMetas)
+    const wGap = rootPriorityWeight(withRhythm, pList, "gap-1", 1, rPosts, rMetas)
+    expect(wRhythm).toBeGreaterThan(wGap * 4)
+  })
 })

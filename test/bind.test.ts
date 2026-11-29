@@ -48,6 +48,17 @@ describe("a run's inputs", () => {
     expect(inputsOf(pool, "w1", ["gitWorktree"], "walk-test").map((r) => r?.id)).toEqual(["g2"])
     expect(inputsOf(pool, "w3", ["gitWorktree"], "walk-test")).toEqual([undefined])
   })
+
+  test("[MUST-FAIL] inputsOf resolves root rows, root-scoped described rows, and walk tool rows while still ignoring other walks", () => {
+    const gap = { shape: "gap", id: "gap-1", seq: 1, role: "detector", gap_id: "g-1" } as any
+    const cw = { shape: "change_wanted", id: "cw-1", seq: 2, role: "described", writer: "described-shape-vessel", root: "gap-1", wanted: true, repo: "r1" } as any
+    const diff = { shape: "gitDiff", id: "gd-1", seq: 3, role: "walk", writer: "walk-test", call_id: "c-gd", cwd: "/trees/r1", input_refs: ["gap-1"] } as any
+    const lv = { shape: "land_verdict", id: "lv-1", seq: 4, role: "described", writer: "described-shape-vessel", r: 1, input_refs: ["gap-1", "gd-1"] } as any
+    const forgedDiff = { shape: "gitDiff", id: "gd-bad", seq: 5, role: "walk", writer: "other-walk", call_id: "c-bad", cwd: "/trees/bad", input_refs: ["gap-1"] } as any
+    const pool = [gap, cw, diff, lv, forgedDiff]
+    expect(inputsOf(pool, "gap-1", ["gap", "change_wanted"], "walk-test").map((r) => r?.id)).toEqual(["gap-1", "cw-1"])
+    expect(inputsOf(pool, "gap-1", ["gitDiff", "land_verdict"], "walk-test").map((r) => r?.id)).toEqual(["gd-1", "lv-1"])
+  })
 })
 
 describe("a request with clones of two repos", () => {

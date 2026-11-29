@@ -49,15 +49,16 @@ export const choices = async (shared: Row[], roots: Array<{ root: Row; rows: Row
 }
 
 export const sliceHopsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort((a, b) => a.seq - b.seq).at(-1)?.slice_hops; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1 }
-export const rootPriorityWeight = (options: Array<{ root: string }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>): number => {
-  if (rootPosts === undefined && rootMetas === undefined) return w
+export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; rhythm?: true } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>): number => {
+  const rhythmBoost = options.some((o) => o.root === root && o.cand?.rhythm === true) ? 8 : 1
+  if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
   const idsFactor = pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5)
   const meta = rootMetas?.get(root), activeRoots = new Set(options.map((o) => o.root))
   const diversity = meta?.category === "self_check" && rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check") ? 0.5 : 1
   const its = options.flatMap((o, idx) => (o.root === root ? [movePosts[idx]] : [])).filter((p): p is Post => p !== undefined)
   const bestP = its.length > 0 ? Math.max(...its.map((p) => (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5))) : pHat
-  return Math.max(1e-2, w * (meta?.role === SHAPE.PERSON ? 4 : 1) * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
+  return Math.max(1e-2, w * rhythmBoost * (meta?.role === SHAPE.PERSON ? 4 : 1) * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
 }
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
