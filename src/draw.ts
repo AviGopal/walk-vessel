@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // from: which level of evidence records drew the posterior from (its cell, or a coarser one it backed off to).
-export type Post = { alpha: number; beta: number; from?: string }
+export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number> }
 
 // Which of n to take, uniformly, from a seed: the same seed always takes the same one. A different stream from draw()'s
 // own, so taking a root and then drawing a move within it are not tied to each other.
@@ -10,7 +10,7 @@ export const pick = (seed: number, n: number): number => {
   return Math.floor((((t ^ (t >>> 16)) >>> 0) / 4294967296) * n)
 }
 
-export const draw = (seed: number, posts: Post[]): number => {
+export const draw = (seed: number, posts: Post[], boosts?: number[]): number => {
   let s = seed | 0
   const u = (): number => {
     s = (s + 0x6d2b79f5) | 0
@@ -53,6 +53,11 @@ export const draw = (seed: number, posts: Post[]): number => {
   if (posts.length <= 1) return 0
   const M = 64
   const n = posts.length
+  const maxB = boosts !== undefined ? Math.max(1, ...boosts.map((b) => (Number.isFinite(b) && b > 0 ? b : 1))) : 1
+  const scaleOf = (i: number): number => {
+    const b = boosts?.[i]
+    return b !== undefined && Number.isFinite(b) && b > 0 ? b / maxB : 1 / maxB
+  }
   const samples: number[][] = []
   const winCount = new Array<number>(n).fill(0)
   let thetaStarSum = 0
@@ -62,7 +67,7 @@ export const draw = (seed: number, posts: Post[]): number => {
     let rowArg = 0
     for (let i = 0; i < n; i++) {
       const p = posts[i]
-      const x = beta(p.alpha, p.beta)
+      const x = beta(p.alpha, p.beta) * scaleOf(i)
       row[i] = x
       if (x > rowMax) {
         rowMax = x

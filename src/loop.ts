@@ -211,6 +211,26 @@ const logicalMoveKey = (o: { cand?: Cand }, j: number): string => {
   }
   return `idx:${j}`
 }
+export const goalVectorOf = (root: Row | undefined): Record<string, number> => {
+  if (root === undefined) return {}
+  if (root.shape === "gap" || root.role === "detector") return { gapObservation: 1, gitLand: 0.6, gitDiff: 0.3 }
+  if (root.role === "person" || root.role === "operator") return { answer: 1, gitLand: 0.6 }
+  return {}
+}
+
+export const boostsOf = (options: Array<{ root: string }>, posts: Post[], roots?: Array<{ root: Row }>): number[] | undefined => {
+  if (roots === undefined || !posts.some((p) => p.psi !== undefined)) return undefined
+  const byRoot = new Map(roots.map(({ root }) => [root.id, root]))
+  return options.map((o, idx) => {
+    const psi = posts[idx]?.psi
+    if (psi === undefined) return 1
+    const g = goalVectorOf(byRoot.get(o.root))
+    let dot = 0
+    for (const [k, w] of Object.entries(g)) dot += (psi[k] ?? 0) * w
+    return 1 + Math.max(0, dot)
+  })
+}
+
 /**
  * Which option to take: a root first (honoring active continuity lease, else weighted by IDS x demand x diversity x
  * reachability), then two-stage draw within it (logical move by best channel posterior -> channel within winning move).
@@ -223,7 +243,11 @@ export const choose = (
   rootPosts?: Map<string, Post>,
   rootMetas?: Map<string, RootMeta>,
   leasedRoot?: string,
+  rootsOrBoosts?: Array<{ root: Row }> | number[],
 ): number => {
+  const boosts = Array.isArray(rootsOrBoosts) && (rootsOrBoosts.length === 0 || typeof rootsOrBoosts[0] === "number")
+    ? (rootsOrBoosts as number[])
+    : boostsOf(options, posts, rootsOrBoosts as Array<{ root: Row }> | undefined)
   const roots = [...new Set(options.map((o) => o.root))]
   let root: string
   if (leasedRoot !== undefined && roots.includes(leasedRoot)) {
@@ -244,16 +268,16 @@ export const choose = (
   }
   const groups = [...byMove.values()]
   if (groups.length === its.length) {
-    return its[draw(seed, its.map((j) => posts[j]))]
+    return its[draw(seed, its.map((j) => posts[j]), boosts !== undefined ? its.map((j) => boosts[j] ?? 1) : undefined)]
   }
   const repPosts = groups.map((g) => g.reduce((best, j) => {
-    const mj = postMean(posts[j]), mb = postMean(posts[best])
+    const mj = postMean(posts[j]) * (boosts?.[j] ?? 1), mb = postMean(posts[best]) * (boosts?.[best] ?? 1)
     if (mj !== mb) return mj > mb ? j : best
     return (posts[j].alpha + posts[j].beta) < (posts[best].alpha + posts[best].beta) ? j : best
   }, g[0]))
-  const winningGroup = groups[draw(seed, repPosts.map((j) => posts[j]))]!
+  const winningGroup = groups[draw(seed, repPosts.map((j) => posts[j]), boosts !== undefined ? repPosts.map((j) => boosts[j] ?? 1) : undefined)]!
   if (winningGroup.length === 1) return winningGroup[0]!
-  return winningGroup[draw((seed ^ 0x9e3779b9) >>> 0, winningGroup.map((j) => posts[j]))]
+  return winningGroup[draw((seed ^ 0x9e3779b9) >>> 0, winningGroup.map((j) => posts[j]), boosts !== undefined ? winningGroup.map((j) => boosts[j] ?? 1) : undefined)]
 }
 
 // A records that does not know roots answers its single episode as a list: worked as one root, its first row.
@@ -523,10 +547,10 @@ export const drawn = (
   seed: number,
   timing: Omit<Timing, "draw_ms">,
   drawStart = performance.now(),
-  extra?: { rootPosts?: Map<string, Post>; rootMetas?: Map<string, RootMeta>; leasedRoot?: string },
+  extra?: { rootPosts?: Map<string, Post>; rootMetas?: Map<string, RootMeta>; leasedRoot?: string; boosts?: number[]; roots?: Array<{ root: Row }> },
 ): { i: number; row: Record<string, unknown> } => {
   const w = noPathWeight(shared)
-  const i = choose(seed, options, post.posts, w, extra?.rootPosts, extra?.rootMetas, extra?.leasedRoot)
+  const i = choose(seed, options, post.posts, w, extra?.rootPosts, extra?.rootMetas, extra?.leasedRoot, extra?.boosts ?? extra?.roots)
   return { i, row: selectionRow(arm, options, post, seed, i, { ...timing, draw_ms: Math.round(performance.now() - drawStart) }, w, extra?.leasedRoot) }
 }
 // What a drawn produce is shown of its request (acts.ts), from the option the draw took: its gates, frontier and route.
@@ -574,7 +598,7 @@ export const chain = async (): Promise<void> => {
     const cells = options.map((o) => o.cell)
     const rootCells = [...new Set(options.map((o) => o.rootCell).filter((x): x is string => typeof x === "string"))]
     const t2 = performance.now()
-    const post = (await readUntil(() => { posteriorReads++; return loopCall(POSTERIOR, { cells, as_of_seq: asOf }) }, isPosterior(cells.length), "posterior")) as
+    const post = (await readUntil(() => { posteriorReads++; return loopCall(POSTERIOR, { cells, as_of_seq: asOf, psi: true }) }, isPosterior(cells.length), "posterior")) as
       { at_seq: number; posts: Post[] } | undefined
     if (post === undefined) return
     head = post.at_seq
@@ -619,7 +643,7 @@ export const chain = async (): Promise<void> => {
     const { i, row } = drawn(arm, shared, options, post, seed, {
       episodes_ms: episodesMs, episodes_reads: episodesReads, choices_ms: choicesMs, posterior_ms: posteriorMs,
       posterior_reads: posteriorReads, cands: options.length, cells: new Set(cells).size,
-    }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease })
+    }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease, roots })
     const { cand: a, pool, skipped } = options[i]
     const chosenRoot = options[i].root
     const sameLease = leaseState.activeLease === chosenRoot

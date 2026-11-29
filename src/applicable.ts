@@ -870,7 +870,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   // it (spoke, above): it is not offered again. A call that failed otherwise leaves it callable. A refusal by a 4xx also
   // counts as r 0 for the call's cell (records fold.ts moveFailures), so selection learns; an outage leaves the cell as
   // it was.
-  const ended = new Set(pool.filter((r) => r.shape === HOP && r.phase === ENDED && r.kind === CALL).map((r) => String(r.selection_ref)))
+  const failedSel = new Set(pool.filter((r) => r.shape === FAILURE && r.role === WALK && r.kind !== "skip" && r.kind !== "too_big" && typeof r.selection_ref === "string").map((r) => String(r.selection_ref)))
+  const ended = new Set(pool.filter((r) => r.shape === HOP && r.phase === ENDED && (r.kind === CALL || r.kind === RUN) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
   for (const f of pool.filter(spoke)) ended.add(String(f.selection_ref))
   const answered = new Set(pool.filter((r) => r.shape === SELECTION && r.from !== undefined && ended.has(r.id)).map((r) => String(r.from)))
   // A request row without a pointer to call is the producer saying no further call is needed (a decline). When the
@@ -878,13 +879,18 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   // A request asked under a scope (one call, chained below) that declines declines that call only: it is not the root's
   // decline, and the scoped ask is not made again over the same row (below).
   const requests = pool.filter((x) => REQUESTS.has(x.shape)).sort((a, b) => a.seq - b.seq)
-  const callable = (r: Row): boolean => typeof (r.pointer as { type?: unknown } | undefined)?.type === "string"
+  const callsOfReq = (r: Row): Inner[] => Array.isArray(r.calls)
+    ? (r.calls as unknown[]).filter((c): c is Inner => typeof c === "object" && c !== null && typeof (c as { shape?: unknown }).shape === "string" && (c as { shape: string }).shape !== "" && typeof (c as { pointer?: unknown }).pointer === "object" && (c as { pointer?: unknown }).pointer !== null && !Array.isArray((c as { pointer?: unknown }).pointer))
+    : []
+  const callable = (r: Row): boolean => typeof (r.pointer as { type?: unknown } | undefined)?.type === "string" || callsOfReq(r).length > 0
   const scopedDecline = (r: Row): boolean => r.scope !== undefined && !callable(r)
   const asks = requests.filter((r) => !scopedDecline(r))
   const declined = asks.length > 0 && !callable(asks[asks.length - 1])
   const latest = new Map<string, Row>()
+  const EPHEMERAL_REQ = "__ephemeral__"
   for (const r of declined ? [] : requests.filter(callable)) {
-    latest.set(String((r.pointer as { type: string }).type), r)
+    const key = typeof (r.pointer as { type?: unknown } | undefined)?.type === "string" ? String((r.pointer as { type: string }).type) : EPHEMERAL_REQ
+    latest.set(key, r)
   }
   const typeOf = new Map(pool.filter((r) => r.shape === HOP && r.phase === STARTED).map((h) => [String(h.call_id), String(h.pointer_type)]))
   // A CALL THAT CHANGED NOTHING THE WALK CAN TELL APART IS SAID. A call that ended with an answer an earlier call of its
@@ -929,6 +935,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const unserved = isUnservedFailure(f) ? String(f.unserved) : undefined
     if (a.startsWith(`${RUN}/`)) {
       const h = startedOf.get(String(f.call_id))
+      const fromReq = typeof sel?.from === "string" ? byId.get(sel.from) : undefined
+      if (fromReq !== undefined && Array.isArray(fromReq.calls)) return [{ seq: f.seq, kind: f.kind, unserved, key: callKey(EPHEMERAL_REQ, fromReq.calls) }]
       return h === undefined ? [] : [{ seq: f.seq, kind: f.kind, unserved, key: callKey(String(h.pointer_type), h.args) }]
     }
     // a call no request asked for (the chain step, below) is held by its frontier row instead: there is no request
@@ -948,6 +956,44 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const settled = (key: string, also?: (x: Row) => boolean) =>
     refused.filter((x) => x.key === key && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row))).at(-1)
   const call = await Promise.all([...latest.entries()].map(async ([type, r]) => {
+    if (type === EPHEMERAL_REQ) {
+      const steps = callsOfReq(r)
+      const producedTargets = new Set(schemas.map((s) => String(s.target)))
+      const shapesServed = (await Promise.all(steps.map((c) => exists(c.shape)))).every(Boolean)
+      const rootIn = rootRow
+      const vocab = declaredInputs()
+      const stepGaps = steps.flatMap((c) => {
+        if (c.shape === ACTIVITY_TEMPLATE) return [`${ACTIVITY_TEMPLATE}: nested template is not callable in ephemeral request`]
+        if (producedTargets.has(c.shape) && !(c.pointer as { via_ref?: unknown }).via_ref) return [`${c.shape} (no channel)`]
+        if (vocab !== undefined && !producedTargets.has(c.shape)) {
+          if (vocab === null) return [`${c.shape}: the declared inputs could not be read, so no call is made`]
+          if (!(c.shape in vocab)) return [`${c.shape}: no declared inputs`]
+          if (!JSON.stringify(c.pointer).includes("{{")) {
+            const p = callProblem(vocab, c.shape, c.pointer)
+            if (p !== undefined) return [p]
+          }
+        }
+        return []
+      })
+      const gate = steps.flatMap((c) => unmet(c.shape, c.pointer))
+      const asKey = callKey(EPHEMERAL_REQ, steps)
+      const prior = settled(asKey)
+      const allGates = [...stepGaps, ...gate, ...(prior !== undefined ? [prior.unserved !== undefined
+        ? `${steps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since`
+        : `${steps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
+      const behind = refsOfReasons(allGates)
+      if (shapesServed && !answered.has(r.id) && allGates.length > 0) skipped.push({ id: r.id, unserved: allGates, of: "request", ...(behind.length > 0 ? { against_refs: behind } : {}) })
+      return [r].filter(() => shapesServed && !answered.has(r.id) && allGates.length === 0).map((): Cand => ({
+        ...base,
+        id: `${RUN}/ephemeral`,
+        kind: RUN,
+        pointer: { type: "ephemeral", calls: steps },
+        calls: steps,
+        from: r.id,
+        inputs: rootIn !== undefined ? [rootIn] : [],
+        reads: [r.shape],
+      }))
+    }
     const served = await exists(type)
     // a call is offered only when its callee declared what it takes and this request's pointer meets it (inputs.ts):
     // checked here and again when it is forwarded; said in the skip, so the request is produced again with the reason
