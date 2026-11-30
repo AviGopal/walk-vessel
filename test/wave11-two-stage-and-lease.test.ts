@@ -253,6 +253,12 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     // Owner rhythm weight overrides default 8; goalVectorOf distinguishes operational repo-less gaps
     expect(rootPriorityWeight([{ root: "r-op", cand: { rhythm: true, weight: 3 } }], [{ alpha: 2, beta: 2 }], "r-op")).toBe(3)
     expect(goalVectorOf(row("gap", "detector", { gap_id: "maintenance:walk-trees:x", status: "open" }))).toEqual({ walkTreesReclaim: 1, posteriorDriftReport: 0.8 })
+
+    // Operational gap with explicit goal_vector keeps lease and produce/request/gap even after change_wanted wanted: false, and skips change_wanted/unscoped
+    const rOpGap = row("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", goal_vector: { walkTreesReclaim: 1 } })
+    const cwOpFalse = row("change_wanted", "described", { wanted: false, root: rOpGap.id })
+    const opLease: RootLease = { root: rOpGap.id, remaining: 5, ticksUsed: 1, seenPersonMaxSeq: 0 }
+    expect(nextLeaseState(opLease, [{ root: rOpGap, rows: [rOpGap, cwOpFalse] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rOpGap.id }], 8, Date.now()).activeLease).toBe(rOpGap.id)
   })
 
   test("[MUST-FAIL] chained enforces co-input gates (gitDiff + land_verdict -> git_land) and calls.ts preserves declared call_id for gap_recheck", async () => {
@@ -305,5 +311,14 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const landWire = sent.find((p) => p.type === "git_land"), rcWire = sent.find((p) => p.type === "gap_recheck")
     expect(typeof landWire?.call_id).toBe("string")
     expect(rcWire?.call_id).toBe(landWire?.call_id)
+    // 5. Operational gap with goal_vector keeps produce/request/gap even after change_wanted wanted: false and skips change_wanted/unscoped
+    const ch = row("channel", "owner", { calls: [{ shape: "llm_completion", pointer: { type: "llm_completion", model: "m1" } }] })
+    const reqGapSchema = row("shape_schema", "owner", { target: "request", variant: "gap", inputs: ["gap"] })
+    const cwUnscopedSchema = row("shape_schema", "owner", { target: "change_wanted", variant: "unscoped", inputs: ["gap"] })
+    const opGap = row("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", goal_vector: { walkTreesReclaim: 1 } })
+    const cwFalse = row("change_wanted", "described", { wanted: false, root: opGap.id, input_refs: [opGap.id] })
+    const opCands = await applicable([ch, reqGapSchema, cwUnscopedSchema, opGap, cwFalse], [], Date.now(), { root: opGap.id }, answers)
+    expect(opCands.some((c) => c.id.startsWith("produce/request/gap/"))).toBe(true)
+    expect(opCands.some((c) => c.id.startsWith("produce/change_wanted/"))).toBe(false)
   })
 })

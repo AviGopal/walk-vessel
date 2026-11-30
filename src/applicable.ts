@@ -98,12 +98,12 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }
   const rootRow = note.root === undefined ? undefined : byId.get(note.root)
   const newestCw = pool.filter((r) => r.shape === "change_wanted" && (note.root === undefined || r.root === undefined || String(r.root) === note.root)).sort(bySeq).at(-1)
-  const cleanWantedFalse = rootRow?.shape === "gap" && newestCw?.wanted === false && !pool.some((r) => r.seq > newestCw.seq && r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && note.shared?.has(r.id) !== true)
+  const cleanWantedFalse = rootRow?.shape === "gap" && rootRow.goal_vector === undefined && newestCw?.wanted === false && !pool.some((r) => r.seq > newestCw.seq && r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && note.shared?.has(r.id) !== true)
   const stability = pool.filter((r) => r.shape === SHAPE.STABILITY).sort(bySeq).at(-1), stabilityOk = stability === undefined || stability.keeps_up === true
 
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    if (cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") return false
+    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (rootRow?.goal_vector !== undefined && target === "change_wanted")) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
     return true

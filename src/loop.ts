@@ -64,7 +64,7 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now)), leased = prev ? roots.find(({ root }) => root.id === prev.root) : undefined
-  const wantedFalse = leased !== undefined && leased.rows.filter((r) => r.shape === "change_wanted" && (r.root === undefined || String(r.root) === leased.root.id)).sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
+  const wantedFalse = leased !== undefined && leased.root.goal_vector === undefined && leased.rows.filter((r) => r.shape === "change_wanted" && (r.root === undefined || String(r.root) === leased.root.id)).sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
   const valid = prev !== undefined && prev.remaining > 0 && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && personMaxSeq <= prev.seenPersonMaxSeq && !anyOverdue && !wantedFalse && options.some((o) => o.root === prev.root && o.cand.kind !== SHAPE.WAIT_FOR)
   return { ...(valid ? { activeLease: prev.root } : {}), seenPersonMaxSeq: personMaxSeq }
 }
