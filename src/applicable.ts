@@ -169,7 +169,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
 
   const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target)), ...Object.values(declaredConsumes() ?? {}).flat().map((e) => e.shape)].filter((x) => x !== SHAPE.REQUEST))
   const ownPool = pool.filter((r) => note.shared?.has(r.id) !== true).sort(bySeq), frontierRow = ownPool.filter((r) => madeShapes.has(String(r.shape))).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
-  const chained = frontierRow === undefined || declined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
+  const chained = frontierRow === undefined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
     const id = `${SHAPE.CALL}/${type}`, binders = list.filter((x) => Object.keys(x.binds).length > 0), gates = list.filter((x) => Object.keys(x.binds).length === 0)
     if (askedIds.has(id) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
     const src = binders.some((x) => x.shape === String(frontierRow.shape)) ? frontierRow : ownPool.filter((r) => binders.some((x) => x.shape === String(r.shape))).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
@@ -211,7 +211,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[])) }
   const childrenOf = templates.map((_r, i): Record<string, ChildTemplate> | undefined => {
     if (walked[i].refs.size === 0) return undefined
-    const out: Record<string, ChildTemplate> = {}
+    const out = Object.create(null) as Record<string, ChildTemplate>
     for (const ref of walked[i].refs) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }
     return Object.keys(out).length > 0 ? out : undefined
   })
