@@ -27,6 +27,8 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
   let nextLeaseState: typeof import("../src/loop").nextLeaseState
   let rootPriorityWeight: typeof import("../src/loop").rootPriorityWeight
   let goalVectorOf: typeof import("../src/loop").goalVectorOf
+  let boostsOf: typeof import("../src/loop").boostsOf
+  let choices: typeof import("../src/loop").choices
   let forgetDeclaredInputs: typeof import("../src/calls").forgetDeclaredInputs
   let shapeAnswers: typeof import("../src/calls").shapeAnswers
   let recordSkipped: typeof import("../src/calls").recordSkipped
@@ -42,7 +44,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
       METABOB_API_KEY: "test-node-key",
     })
     ;({ applicable } = await import("../src/applicable"))
-    ;({ choose, selectionRow, nextLeaseState, rootPriorityWeight, goalVectorOf } = await import("../src/loop"))
+    ;({ choose, selectionRow, nextLeaseState, rootPriorityWeight, goalVectorOf, boostsOf, choices } = await import("../src/loop"))
     ;({ forgetDeclaredInputs, shapeAnswers, recordSkipped, execute } = await import("../src/calls"))
   })
 
@@ -332,5 +334,34 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const selDeclined = row("selection", "walk", { a: "call/gap_recheck", root: gap.id, frontier: { id: landAns.id, shape: "gitLand" } })
     const afterSelDeclined = await applicable([ch, reqGapSchema, gap, oldReq, landAns, declinedReq, selDeclined], [], Date.now(), { root: gap.id }, answers)
     expect(afterSelDeclined.some((c) => c.id === "call/gap_recheck")).toBe(false)
+
+    // 7. Active deterministic SHAPE_CONSUMES frontier suppresses stale pre-frontier EPHEMERAL_REQ & produce/request/gap while keeping compiled run/* templates
+    const preLandEph = row("request", "described", { calls: [{ shape: "git_land", pointer: { cwd: "/walk-trees/demo-1" } }], root: gap.id })
+    const freshLand = row("gitLand", "walk", { call_id: "land-ch-1", repo: "demo", head: "c".repeat(40), root: gap.id, input_refs: [gap.id] })
+    const tplLandRecheck = row("activity_template", "walk", {
+      sig: { in: ["gitDiff", "land_verdict"], out: ["gitLand", "gapObservation"] },
+      calls: [{ shape: "git_land", pointer: { cwd: "{{ sig.in[0].cwd }}" } }, { shape: "gap_recheck", pointer: { call_id: "{{ calls.0.output.call_id }}" } }],
+    })
+    const diffForTpl = row("gitDiff", "walk", { writer: "walk-test", call_id: "c-diff-7", cwd: "/walk-trees/demo-1", repo: "demo", tree: "t1", root: gap.id, input_refs: [gap.id] })
+    const okVForTpl = row("land_verdict", "described", { r: 1, tree: "t1", root: gap.id, input_refs: [diffForTpl.id] })
+    const postLandCands = await applicable([ch, reqGapSchema, gap, preLandEph, freshLand], [], Date.now(), { root: gap.id }, answers)
+    expect(postLandCands.map((c) => c.id)).toEqual(["call/gap_recheck"])
+    const postVerdictCands = await applicable([ch, reqGapSchema, lvSchema, tplLandRecheck, gap, preLandEph, diffForTpl, okVForTpl], [], Date.now(), { root: gap.id }, answers)
+    expect(postVerdictCands.some((c) => c.id === "call/git_land")).toBe(true)
+    expect(postVerdictCands.some((c) => c.id === `run/${tplLandRecheck.id}`)).toBe(true)
+    expect(postVerdictCands.some((c) => c.id === "run/ephemeral")).toBe(false)
+    expect(postVerdictCands.some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+
+    // 8. choices() populates declared output shapes for boostsOf (even with empty psi) and nextLeaseState holds activeLease on remaining=0 when cand.frontier is pending
+    const optsLand = await choices([ch, reqGapSchema, lvSchema, tplLandRecheck], [{ root: gap, rows: [gap, diffForTpl, okVForTpl] }], Date.now(), answers)
+    const optsRecheck = await choices([ch, reqGapSchema], [{ root: gap, rows: [gap, freshLand] }], Date.now(), answers)
+    const bLand = boostsOf(optsLand, optsLand.map(() => ({ alpha: 1, beta: 4 })), [{ root: gap }])!
+    const bRecheck = boostsOf(optsRecheck, optsRecheck.map(() => ({ alpha: 1, beta: 4 })), [{ root: gap }])!
+    expect(bLand[optsLand.findIndex((o) => o.cand.id === "call/git_land")]).toBeCloseTo(1.6, 5)
+    expect(bLand[optsLand.findIndex((o) => o.cand.id === `run/${tplLandRecheck.id}`)]).toBeCloseTo(2.6, 5)
+    expect(bRecheck[optsRecheck.findIndex((o) => o.cand.id === "call/gap_recheck")]).toBeCloseTo(2.0, 5)
+    const expLease: RootLease = { root: gap.id, remaining: 0, ticksUsed: 8, seenPersonMaxSeq: 0 }
+    expect(nextLeaseState(expLease, [{ root: gap, rows: [gap, freshLand] }], optsRecheck, 8, Date.now()).activeLease).toBe(gap.id)
+    expect(nextLeaseState({ ...expLease, ticksUsed: 16 }, [{ root: gap, rows: [gap, freshLand] }], optsRecheck, 8, Date.now()).activeLease).toBeUndefined()
   })
 })

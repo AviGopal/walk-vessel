@@ -253,8 +253,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const run = templates.map((r, i) => ({ r, i })).filter(({ r, i }) => unserved[i].length === 0 && unbound[i].length === 0 && (scheduled.has(r.id) || !ranOrDone(r, i)))
     .map(({ r, i }): Cand => { const rw = rhythms.get(r.id)?.weight; return { ...base, id: `${SHAPE.RUN}/${r.id}`, kind: SHAPE.RUN, calls: r.calls as Inner[], reads: [...(r.sig as { in: string[] }).in], inputs: inputs[i], ...(childrenOf[i] ? { children: childrenOf[i] } : {}), ...(scheduled.has(r.id) ? { rhythm: true as const, ...(typeof rw === "number" && Number.isFinite(rw) && rw > 0 ? { weight: rw } : {}) } : {}) } })
 
-  const dues = note.dues ?? [], ahead = dues.filter((at) => at > now)
+  const dues = note.dues ?? [], ahead = dues.filter((at) => at > now), chainedFlat = chained.flat()
   if (dues.some((at) => at <= now) && ahead.length === 0 && produce.flat().some((c) => c.pointer.type === SHAPE.OUTCOME)) note.overdue = true
   const waitFor: Cand[] = idleNow || ahead.length > 0 ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) } }] : []
-  return [...produce.flat(), ...call.flat(), ...chained.flat(), ...run, ...waitFor]
+  return [...(chainedFlat.length > 0 ? produce.flat().filter((c) => c.pointer.type !== SHAPE.REQUEST) : produce.flat()), ...(chainedFlat.length > 0 && frontierRow ? call.flat().filter((c) => (byId.get(String(c.from))?.seq ?? Infinity) > frontierRow.seq) : call.flat()), ...chainedFlat, ...run, ...waitFor]
 }
