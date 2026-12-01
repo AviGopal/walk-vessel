@@ -20,5 +20,5 @@ const post = async (path: string, payload: object): Promise<{ nextHeartbeatMs: n
     }
   }
 }
-export const register = async (shapes: string[], written: Record<string, string> = {}): Promise<void> => { const writes = Object.keys(written); await post(ROUTE.REGISTER, { vesselId: VESSEL_ID, endpoint: ENDPOINT, shapes, resolve_timeout_ms: 2147483647, ...(writes.length > 0 ? { writes, shape_descriptions: written } : {}) }) }
+export const register = async (shapes: string[], written: Record<string, string> = Object.create(null) as Record<string, string>): Promise<void> => { const writes = Object.keys(written); await post(ROUTE.REGISTER, { vesselId: VESSEL_ID, endpoint: ENDPOINT, shapes, resolve_timeout_ms: 2147483647, ...(writes.length > 0 ? { writes, shape_descriptions: written } : {}) }) }
 export const beat = async (): Promise<void> => { while (true) await Bun.sleep((await post(ROUTE.HEARTBEAT, { vesselId: VESSEL_ID })).nextHeartbeatMs) }
