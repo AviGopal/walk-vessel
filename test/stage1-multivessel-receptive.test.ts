@@ -109,5 +109,22 @@ describe("Stage 1 walk-vessel multi-vessel, receptive-field, and lineage", () =>
     expect(cCache.has("r1")).toBe(true)
     const a2 = await choices(shared, [{ root: r1, rows: [r1] }], now + 50, {}, undefined, undefined, undefined, cCache)
     expect(a2.map((o) => o.cell)).toEqual(a1.map((o) => o.cell))
+    const stab1 = { shape: "stability", id: "st1", seq: 100, writer: "records", role: "records", keeps_up: true }
+    const stab2 = { shape: "stability", id: "st2", seq: 101, writer: "records", role: "records", keeps_up: true }
+    const b1 = await choices([...shared, stab1], [{ root: r1, rows: [r1] }], now + 100, {}, undefined, undefined, undefined, cCache)
+    const keyAfter1 = cCache.get("r1")?.key
+    const b2 = await choices([...shared, stab2], [{ root: r1, rows: [r1] }], now + 150, {}, undefined, undefined, undefined, cCache)
+    expect(cCache.get("r1")?.key).toBe(keyAfter1)
+    expect(b2.map((o) => o.cell)).toEqual(b1.map((o) => o.cell))
+
+    const { nextLeaseState } = await import("../src/loop")
+    const rGap = { shape: "gap", id: "g1", seq: 1, writer: "d", role: "detector" }
+    const rAsk = { shape: "z_ask", id: "a1", seq: 2, writer: "s", role: "detector" }
+    const optsLease = [
+      { cand: { id: "produce/request/ch", kind: "produce", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c1", skipped: [], root: "g1" },
+      { cand: { id: "call/z_op", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c2", skipped: [], root: "a1" },
+    ]
+    const ls = nextLeaseState({ root: "g1", remaining: 5, ticksUsed: 1, seenPersonMaxSeq: 0 }, [{ root: rGap, rows: [rGap] }, { root: rAsk, rows: [rAsk] }], optsLease, 8, now)
+    expect(ls.activeLease).toBeUndefined()
   })
 })

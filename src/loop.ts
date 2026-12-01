@@ -30,12 +30,12 @@ export const mergeEpisodes = (cache: Map<string, Row[]>, ep: Episodes): Episodes
   return { ...(typeof ep.at_seq === "number" ? { at_seq: ep.at_seq } : {}), shared: ep.shared, roots }
 }
 export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), answers: Record<string, string> = {}, arm?: Row, head?: number, held?: Held, cache?: Map<string, ChoiceEntry>): Promise<Option[]> => {
-  const out: Option[] = [], waits = new Map<string, Option>(), moving = new Set<string>(), everyRoot = new Set(shared.map((r) => r.id)), ansSig = cache ? JSON.stringify(answers) : "", sharedSig = `${shared.at(-1)?.seq ?? 0}:${shared.length}`; let overdue = false
+  const out: Option[] = [], waits = new Map<string, Option>(), moving = new Set<string>(), everyRoot = new Set(shared.map((r) => r.id)), ansSig = cache ? JSON.stringify(answers) : "", shNoStab = shared.filter((r) => r.shape !== SHAPE.STABILITY), sharedSig = `${shNoStab.at(-1)?.seq ?? 0}:${shNoStab.length}:${String(shared.findLast((r) => r.shape === SHAPE.STABILITY)?.keeps_up)}`; let overdue = false
   for (const { root, rows, awaits, dues } of roots) {
     const ids = new Set(rows.map((r) => r.id)), pool = [...shared.filter((r) => !ids.has(r.id)), ...rows].sort((x, y) => x.seq - y.seq)
     const mine = worksOn(root, rows), work = pool.filter((r) => everyRoot.has(r.id) || mine(r)), armBeside = roots.length > 1 && (awaits === false || (awaits === undefined && root.shape === SHAPE.ARM))
     const canCache = cache !== undefined && (dues === undefined || dues.length === 0) && awaits !== false && root.shape !== SHAPE.ARM && !armBeside
-    const cKey = canCache ? `${root.id}|${rows.at(-1)?.seq ?? 0}:${rows.length}|${sharedSig}|${ansSig}|${Math.floor(now / 2000)}` : "", hit = canCache ? cache.get(root.id) : undefined
+    const cKey = canCache ? `${root.id}|${rows.at(-1)?.seq ?? 0}:${rows.length}|${sharedSig}|${ansSig}|${Math.floor(now / 5000)}` : "", hit = canCache ? cache.get(root.id) : undefined
     let foundCands: Cand[], skipped: Skipped[], rootOverdue = false
     if (hit !== undefined && hit.key === cKey) { foundCands = hit.items; skipped = hit.skipped; rootOverdue = hit.overdue } else {
       skipped = []; const seen: Seen = { awaits, dues, shared: new Set(shared.filter((r) => !ids.has(r.id)).map((r) => r.id)), root: root.id, head }
@@ -63,29 +63,29 @@ export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), 
   const cand: Cand = { pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
   return [capped({ cand, pool: [...shared, arm].sort((x, y) => x.seq - y.seq), context: ["idle"], cell: `${cand.id}|idle`, skipped: [], root: arm.id })]
 }
-
+const isDetCand = (c?: { id?: string; kind?: string }): boolean => c?.kind === SHAPE.CALL || (c?.kind === SHAPE.RUN && c.id !== `${SHAPE.RUN}/ephemeral`)
 export const sliceHopsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort((a, b) => a.seq - b.seq).at(-1)?.slice_hops; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1 }
-export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; rhythm?: true; weight?: number } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, boosts?: number[]): number => {
+export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; kind?: string; rhythm?: true; weight?: number } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, boosts?: number[]): number => {
   const rCand = options.find((o) => o.root === root && o.cand?.rhythm === true)?.cand
   const rhythmBoost = rCand ? (typeof rCand.weight === "number" && Number.isFinite(rCand.weight) && rCand.weight > 0 ? rCand.weight : 8) : 1
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
+  const detBoost = options.some((o) => o.root === root && isDetCand(o.cand)) && options.some((o) => !isDetCand(o.cand)) ? 32 : 1
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
   const idsFactor = pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5)
   const meta = rootMetas?.get(root), activeRoots = new Set(options.map((o) => o.root))
   const diversity = meta?.category === "self_check" && rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check") ? 0.5 : 1
   const its = options.flatMap((o, idx) => (o.root === root && movePosts[idx] !== undefined ? [{ p: movePosts[idx]!, b: boosts?.[idx] ?? 1 }] : []))
   const bestP = its.length > 0 ? Math.max(...its.map(({ p, b }) => Math.min(1, (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5) * b))) : pHat
-  return Math.max(1e-2, w * rhythmBoost * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
+  return Math.max(1e-2, w * rhythmBoost * detBoost * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
 }
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now)), leased = prev ? roots.find(({ root }) => root.id === prev.root) : undefined
   const wantedFalse = leased !== undefined && leased.root.goal_vector === undefined && leased.rows.filter((r) => typeof r.wanted === "boolean" && (r.root === undefined || String(r.root) === leased.root.id)).sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
-  const hasChained = prev !== undefined && options.some((o) => o.root === prev.root && o.cand.frontier !== undefined)
-  const valid = prev !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && !wantedFalse && options.some((o) => o.root === prev.root && o.cand.kind !== SHAPE.WAIT_FOR)
+  const hasChained = prev !== undefined && options.some((o) => o.root === prev.root && o.cand.frontier !== undefined), detPreempt = prev !== undefined && !options.some((o) => o.root === prev.root && isDetCand(o.cand)) && options.some((o) => o.root !== prev.root && isDetCand(o.cand))
+  const valid = prev !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && !wantedFalse && !detPreempt && options.some((o) => o.root === prev.root && o.cand.kind !== SHAPE.WAIT_FOR)
   return { ...(valid ? { activeLease: prev.root } : {}), seenPersonMaxSeq: personMaxSeq }
 }
-
 const SCALE = 2 ** 30, postMean = (p: Post): number => p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5
 const logicalMoveKey = (o: { cand?: Cand }, j: number): string => o.cand?.kind === SHAPE.PRODUCE && typeof o.cand.pointer?.via_ref === "string" ? `produce:${String(o.cand.pointer.type ?? "")}:${String(o.cand.pointer.variant ?? "")}` : o.cand?.kind === SHAPE.CALL && typeof o.cand.vessel_id === "string" ? `call:${String(o.cand.pointer?.type ?? o.cand.id.slice(5).split("@")[0])}` : `idx:${j}`
 export const goalVectorOf = (root: Row | undefined, shared?: Row[]): Record<string, number> => {
