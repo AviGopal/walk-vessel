@@ -69,7 +69,7 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
   const rCand = options.find((o) => o.root === root && o.cand?.rhythm === true)?.cand
   const rhythmBoost = rCand ? (typeof rCand.weight === "number" && Number.isFinite(rCand.weight) && rCand.weight > 0 ? rCand.weight : 8) : 1
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
-  const detBoost = options.some((o) => o.root === root && isDetCand(o.cand)) && options.some((o) => !isDetCand(o.cand)) ? 32 : 1
+  const detBoost = options.some((o) => o.root === root && isDetCand(o.cand)) && options.some((o) => !isDetCand(o.cand)) ? 256 : 1
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
   const idsFactor = pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5)
   const meta = rootMetas?.get(root), activeRoots = new Set(options.map((o) => o.root))
@@ -212,16 +212,13 @@ export const chain = async (): Promise<void> => {
     const t1 = performance.now(), held: Held = { moving: new Set(), still: [] }, now = Date.now()
     const options = await choices(shared, roots, now, await shapeAnswers(), armRow, head, held, choiceCache), choicesMs = ms(t1)
     let wrote = 0; if (!reread) for (const h of held.still) wrote += await recordSkipped(h.pool, h.skipped, undefined, h.root); if ((reread = wrote > 0)) continue
-    const cells = options.map((o) => o.cell), rootCells = [...new Set(options.map((o) => o.rootCell).filter((x): x is string => typeof x === "string"))], t2 = performance.now()
-    const post = (await readUntil(() => { postReads++; return loopCall(SHAPE.POSTERIOR, { cells, as_of_seq: asOf, psi: true }) }, isPosterior(cells.length), "posterior")) as { at_seq: number; posts: Post[] } | undefined
-    if (post === undefined) return
-    head = post.at_seq; let rootPosts: Map<string, Post> | undefined
-    if (rootCells.length > 0 && roots.length > 1) {
-      const rpAns = await loopCall(SHAPE.POSTERIOR, { cells: rootCells, as_of_seq: asOf }).catch(() => undefined)
-      if (rpAns !== undefined && isPosterior(rootCells.length)(rpAns)) {
-        const rpList = pickRootPosts(rpAns as { posts?: Post[] }), byCell = new Map(rootCells.map((rc, idx) => [rc, rpList[idx]]))
-        rootPosts = new Map<string, Post>(); for (const o of options) if (o.rootCell && !rootPosts.has(o.root) && byCell.has(o.rootCell)) rootPosts.set(o.root, byCell.get(o.rootCell)!)
-      }
+    const cells = options.map((o) => o.cell), rootCells = roots.length > 1 ? [...new Set(options.map((o) => o.rootCell).filter((x): x is string => typeof x === "string"))] : [], askCells = rootCells.length > 0 ? [...cells, ...rootCells] : cells, t2 = performance.now()
+    const raw = (await readUntil(() => { postReads++; return loopCall(SHAPE.POSTERIOR, { cells: askCells, as_of_seq: asOf, psi: true }) }, isPosterior(askCells.length), "posterior")) as { at_seq: number; posts: Post[] } | undefined
+    if (raw === undefined) return
+    const allPosts = pickRootPosts(raw), post = { at_seq: raw.at_seq, posts: allPosts.slice(0, cells.length) }; head = post.at_seq; let rootPosts: Map<string, Post> | undefined
+    if (rootCells.length > 0) {
+      const byCell = new Map(rootCells.map((rc, idx) => [rc, allPosts[cells.length + idx]]))
+      rootPosts = new Map<string, Post>(); for (const o of options) if (o.rootCell && !rootPosts.has(o.root) && byCell.has(o.rootCell)) rootPosts.set(o.root, byCell.get(o.rootCell)!)
     }
     const posteriorMs = ms(t2), rootMetas = new Map<string, RootMeta>()
     for (const { root, rows } of roots) { const m = typeof root.meta === "object" && root.meta !== null ? (root.meta as Record<string, unknown>) : undefined, mc = Number(m?.count ?? m?.distinct_roots ?? 0); rootMetas.set(root.id, { role: String(root.role), ...(typeof root.category === "string" ? { category: root.category } : {}), demandCount: (Number.isFinite(mc) ? mc : 0) + (Array.isArray(root.input_refs) ? root.input_refs.length : 0) + rows.filter((x) => x.shape === root.shape && x.id !== root.id).length, remSteps: 2 }) }
