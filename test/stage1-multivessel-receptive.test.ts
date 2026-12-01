@@ -87,4 +87,27 @@ describe("Stage 1 walk-vessel multi-vessel, receptive-field, and lineage", () =>
     const prodGood = optsGood.find((o) => o.cand.id.startsWith("produce/answer/"))!
     expect(prodGood.context).toEqual(["z_ask", "z_res", "asker:detector"])
   })
+
+  test("[MUST-FAIL] mergeEpisodes merges after_seq deltas and choices cache skips unchanged roots", async () => {
+    const { choices, mergeEpisodes } = await import("../src/loop")
+    const r1 = { shape: "z_ask", id: "r1", seq: 1, writer: "sensor", role: "detector", t: new Date().toISOString() }
+    const r2 = { shape: "z_res", id: "o1", seq: 2, writer: "walk-test", role: "walk", ok: true, root: "r1" }
+    const epCache = new Map<string, typeof r1[]>()
+    const m1 = mergeEpisodes(epCache, { at_seq: 1, shared: [], roots: [{ root: r1, rows: [r1], delta: false }] })
+    expect(m1.roots[0]!.rows.map((r) => r.id)).toEqual(["r1"])
+    const m2 = mergeEpisodes(epCache, { at_seq: 2, shared: [], roots: [{ root: r1, rows: [r2], delta: true }] })
+    expect(m2.roots[0]!.rows.map((r) => r.id)).toEqual(["r1", "o1"])
+    const m3 = mergeEpisodes(epCache, { at_seq: 2, shared: [], roots: [] })
+    expect(m3.roots.length).toBe(0)
+    expect(epCache.size).toBe(0)
+
+    const cCache = new Map()
+    const now = Date.now()
+    const shared = [{ shape: "shape_schema", id: "s1", seq: 1, writer: "owner", role: "owner", target: "answer", inputs: ["z_ask"] }]
+    vesselsByShape = { answer: ["desc-vessel"] }
+    const a1 = await choices(shared, [{ root: r1, rows: [r1] }], now, {}, undefined, undefined, undefined, cCache)
+    expect(cCache.has("r1")).toBe(true)
+    const a2 = await choices(shared, [{ root: r1, rows: [r1] }], now + 50, {}, undefined, undefined, undefined, cCache)
+    expect(a2.map((o) => o.cell)).toEqual(a1.map((o) => o.cell))
+  })
 })
