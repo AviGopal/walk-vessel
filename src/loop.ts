@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { type Seen, type Skipped, applicable, installsRepoOrWalk } from "./applicable"
-import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, execute, loopCall, recordSkipped, shapeAnswers, stopped, writeRow } from "./calls"
+import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, execute, loopCall, recordSkipped, shapeAnswers, stopped, writeRow } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { type Post, draw, pick } from "./draw"
 
@@ -11,7 +11,7 @@ export type RootMeta = { role?: string; category?: string; demandCount?: number;
 export type RootLease = { root: string; remaining: number; ticksUsed?: number; seenPersonMaxSeq: number }
 export type Timing = { episodes_ms: number; episodes_reads: number; choices_ms: number; posterior_ms: number; posterior_reads: number; draw_ms: number; cands: number; cells: number }
 
-const ageBucket = (root: Row, now: number): number => { const m = Math.max(0, (now - Date.parse(String(root.t))) / 60_000); return Number.isFinite(m) ? Math.floor(Math.log2(m + 1)) : 0 }
+const BOOKKEEPING = new Set<string>([SHAPE.SELECTION, SHAPE.HOP, SHAPE.FAILURE])
 const isGapId = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
 export const worksOn = (root: Row, rows: Row[]): ((r: Row) => boolean) => {
   const byId = new Map(rows.map((r) => [r.id, r]))
@@ -30,10 +30,12 @@ export const choices = async (shared: Row[], roots: Array<{ root: Row; rows: Row
     const found = await applicable(work, skipped, now, seen, answers), cands = armBeside ? found.filter((c) => c.rhythm === true) : found
     if (cands.length > 0 || armBeside) { held?.moving.add(root.id); moving.add(root.id) } else if (skipped.length > 0) held?.still.push({ root: root.id, pool, skipped })
     overdue = overdue || seen.overdue === true
-    const present = new Set(work.filter((r) => r.writer !== VESSEL_ID).map((r) => r.shape)), tail = [`asker:${String(root.role)}`, `age:${ageBucket(root, now)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
+    const latestByShape = new Map<string, Row>(); for (const r of work) if (!BOOKKEEPING.has(r.shape)) latestByShape.set(r.shape, r)
+    const tokenOf = (s: string): string => { const r = latestByShape.get(s); return r !== undefined && (r.r === 0 || r.ok === false || r.passed === false) ? `!${s}` : s }
+    const tail = [`asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
     for (const cand of cands) {
-      const candOut = cand.kind === SHAPE.CALL ? [answers[String(cand.pointer.type ?? cand.id.slice(5))]].filter(Boolean) : cand.kind === SHAPE.RUN ? [...new Set(cand.calls.map((c) => answers[c.shape]).filter(Boolean))] : []
-      const context = [...[...new Set(cand.reads ?? [])].filter((s) => present.has(s)).sort(), ...tail]
+      const candOut = cand.kind === SHAPE.CALL ? [answers[String(cand.pointer.type ?? cand.id.slice(5).split("@")[0])]].filter(Boolean) : cand.kind === SHAPE.RUN ? [...new Set(cand.calls.map((c) => answers[c.shape]).filter(Boolean))] : []
+      const context = [...[...new Set(cand.reads ?? [])].filter((s) => latestByShape.has(s)).sort().map(tokenOf), ...tail]
       const o: Option = { cand, pool, context, cell: [cand.id, context.join(",")].join("|"), skipped, root: root.id, ...(cand.kind !== SHAPE.WAIT_FOR ? { rootCell } : {}), ...(candOut.length > 0 ? { out: candOut } : {}) }
       if (cand.kind !== SHAPE.WAIT_FOR) { out.push(o); continue }
       const prev = waits.get(cand.id)
@@ -60,32 +62,36 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
   const diversity = meta?.category === "self_check" && rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check") ? 0.5 : 1
   const its = options.flatMap((o, idx) => (o.root === root && movePosts[idx] !== undefined ? [{ p: movePosts[idx]!, b: boosts?.[idx] ?? 1 }] : []))
   const bestP = its.length > 0 ? Math.max(...its.map(({ p, b }) => Math.min(1, (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5) * b))) : pHat
-  return Math.max(1e-2, w * rhythmBoost * (meta?.role === SHAPE.PERSON ? 4 : 1) * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
+  return Math.max(1e-2, w * rhythmBoost * diversity * idsFactor * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
 }
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now)), leased = prev ? roots.find(({ root }) => root.id === prev.root) : undefined
-  const wantedFalse = leased !== undefined && leased.root.goal_vector === undefined && leased.rows.filter((r) => r.shape === "change_wanted" && (r.root === undefined || String(r.root) === leased.root.id)).sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
+  const wantedFalse = leased !== undefined && leased.root.goal_vector === undefined && leased.rows.filter((r) => typeof r.wanted === "boolean" && (r.root === undefined || String(r.root) === leased.root.id)).sort((a, b) => a.seq - b.seq).at(-1)?.wanted === false
   const hasChained = prev !== undefined && options.some((o) => o.root === prev.root && o.cand.frontier !== undefined)
-  const valid = prev !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && personMaxSeq <= prev.seenPersonMaxSeq && !anyOverdue && !wantedFalse && options.some((o) => o.root === prev.root && o.cand.kind !== SHAPE.WAIT_FOR)
+  const valid = prev !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && !wantedFalse && options.some((o) => o.root === prev.root && o.cand.kind !== SHAPE.WAIT_FOR)
   return { ...(valid ? { activeLease: prev.root } : {}), seenPersonMaxSeq: personMaxSeq }
 }
 
 const SCALE = 2 ** 30, postMean = (p: Post): number => p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5
-const logicalMoveKey = (o: { cand?: Cand }, j: number): string => o.cand?.kind === SHAPE.PRODUCE && typeof o.cand.pointer?.via_ref === "string" ? `produce:${String(o.cand.pointer.type ?? "")}:${String(o.cand.pointer.variant ?? "")}` : `idx:${j}`
-export const goalVectorOf = (root: Row | undefined): Record<string, number> => {
-  if (root === undefined) return {}
-  if (typeof root.goal_vector === "object" && root.goal_vector !== null && !Array.isArray(root.goal_vector)) return root.goal_vector as Record<string, number>
-  if (root.shape === "gap" || root.role === SHAPE.DETECTOR) return !(typeof root.repo === "string" && root.repo !== "") ? { walkTreesReclaim: 1, posteriorDriftReport: 0.8 } : { gapObservation: 1, gitLand: 0.6, gitDiff: 0.3 }
-  return root.role === SHAPE.PERSON || root.role === "operator" ? { answer: 1, gitLand: 0.6 } : {}
+const logicalMoveKey = (o: { cand?: Cand }, j: number): string => o.cand?.kind === SHAPE.PRODUCE && typeof o.cand.pointer?.via_ref === "string" ? `produce:${String(o.cand.pointer.type ?? "")}:${String(o.cand.pointer.variant ?? "")}` : o.cand?.kind === SHAPE.CALL && typeof o.cand.vessel_id === "string" ? `call:${String(o.cand.pointer?.type ?? o.cand.id.slice(5).split("@")[0])}` : `idx:${j}`
+export const goalVectorOf = (root: Row | undefined, shared?: Row[]): Record<string, number> => {
+  if (root === undefined) return {}; if (typeof root.goal_vector === "object" && root.goal_vector !== null && !Array.isArray(root.goal_vector)) return root.goal_vector as Record<string, number>
+  const g: Record<string, number> = {}; if (root.shape === "gap" || root.role === SHAPE.DETECTOR) g.gapObservation = 1
+  const outSchema = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.role === SHAPE.OWNER && String(r.target) === SHAPE.OUTCOME && !r.variant).sort(bySeq).at(-1)
+  for (const e of [outSchema?.evidence ?? []].flat()) { const sh = typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined; if (typeof sh === "string" && sh !== "") g[sh] = 1 }
+  if (Object.keys(g).length === 0 && (root.role === SHAPE.PERSON || root.role === "operator")) g.answer = 1
+  const cons = declaredConsumes(), ans = declaredAnswers()
+  if (cons) for (let hop = 0; hop < 2; hop++) for (const [tool, list] of Object.entries(cons)) { const outW = g[ans[tool] ?? ""]; if (outW !== undefined) for (const c of list) if (Object.keys(c.binds).length > 0) g[c.shape] = Math.max(g[c.shape] ?? 0, outW * 0.6) }
+  return g
 }
-export const boostsOf = (options: Array<{ root: string; out?: string[] }>, posts: Post[], roots?: Array<{ root: Row }>): number[] | undefined => {
+export const boostsOf = (options: Array<{ root: string; out?: string[] }>, posts: Post[], roots?: Array<{ root: Row }>, shared?: Row[]): number[] | undefined => {
   if (roots === undefined || (!posts.some((p) => p.psi !== undefined) && !options.some((o) => (o.out?.length ?? 0) > 0))) return undefined
   const byRoot = new Map(roots.map(({ root }) => [root.id, root]))
-  return options.map((o, idx) => { const psi = posts[idx]?.psi, decl = o.out ? new Set(o.out) : undefined; if (!psi && !decl) return 1; let dot = 0; for (const [k, w] of Object.entries(goalVectorOf(byRoot.get(o.root)))) dot += Math.max(psi?.[k] ?? 0, decl?.has(k) ? 1 : 0) * w; return 1 + Math.max(0, dot) })
+  return options.map((o, idx) => { const psi = posts[idx]?.psi, decl = o.out ? new Set(o.out) : undefined; if (!psi && !decl) return 1; let dot = 0; for (const [k, w] of Object.entries(goalVectorOf(byRoot.get(o.root), shared))) dot += Math.max(psi?.[k] ?? 0, decl?.has(k) ? 1 : 0) * w; return 1 + Math.max(0, dot) })
 }
-export const choose = (seed: number, options: Array<{ root: string; cand?: Cand; out?: string[] }>, posts: Post[], w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, leasedRoot?: string, rootsOrBoosts?: Array<{ root: Row }> | number[]): number => {
-  const boosts = Array.isArray(rootsOrBoosts) && (rootsOrBoosts.length === 0 || typeof rootsOrBoosts[0] === "number") ? (rootsOrBoosts as number[]) : boostsOf(options, posts, rootsOrBoosts as Array<{ root: Row }> | undefined)
+export const choose = (seed: number, options: Array<{ root: string; cand?: Cand; out?: string[] }>, posts: Post[], w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, leasedRoot?: string, rootsOrBoosts?: Array<{ root: Row }> | number[], shared?: Row[]): number => {
+  const boosts = Array.isArray(rootsOrBoosts) && (rootsOrBoosts.length === 0 || typeof rootsOrBoosts[0] === "number") ? (rootsOrBoosts as number[]) : boostsOf(options, posts, rootsOrBoosts as Array<{ root: Row }> | undefined, shared)
   const roots = [...new Set(options.map((o) => o.root))]
   let root: string
   if (leasedRoot !== undefined && roots.includes(leasedRoot)) root = leasedRoot
@@ -124,8 +130,8 @@ export const selectionRow = (arm: string, options: Option[], post: { at_seq: num
   return {
     shape: SHAPE.SELECTION, arm, cands: options.map((o) => ({ id: o.cand.id, kind: o.cand.kind, root: o.root, ctx: o.context.join(",") })),
     posts: post.posts.map((p) => ({ alpha: p.alpha, beta: p.beta, ...(typeof p.from === "string" ? { from: p.from } : {}) })),
-    posts_seq: post.at_seq, seed, a: a.id, ...(a.from ? { from: a.from } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), cell: options[i].cell, context, cell_scheme: "reads", root,
-    ...(options[i].rootCell ? { root_cell: options[i].rootCell } : {}), ...(leasedRoot && root === leasedRoot ? { leased_root: leasedRoot } : {}), pool_refs: [root], timing,
+    posts_seq: post.at_seq, seed, a: a.id, ...(a.from ? { from: a.from } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.vessel_id ? { vessel_id: a.vessel_id } : {}), cell: options[i].cell, context, cell_scheme: "reads", root,
+    ...(options[i].rootCell ? { root_cell: options[i].rootCell } : {}), ...(leasedRoot && root === leasedRoot ? { leased_root: leasedRoot } : {}), pool_refs: [root], ...(a.consumed_refs && a.consumed_refs.length > 0 ? { input_refs: [...new Set([root, ...a.consumed_refs])] } : {}), timing,
   }
 }
 export const UNREAD: Record<string, string[]> = { [SHAPE.SELECTION]: ["cands", "posts", "timing"] }
@@ -180,8 +186,8 @@ export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, 
 }
 export const tickStalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, options: Array<{ root: string }>, held: Held, at: number, now: number): Array<Record<string, unknown>> =>
   stalls(shared, roots, [...options, ...[...held.moving].map((root) => ({ root }))], at, now)
-export const drawn = (arm: string, _shared: Row[], options: Option[], post: { at_seq: number; posts: Post[] }, seed: number, timing: Omit<Timing, "draw_ms">, drawStart = performance.now(), extra?: { rootPosts?: Map<string, Post>; rootMetas?: Map<string, RootMeta>; leasedRoot?: string; boosts?: number[]; roots?: Array<{ root: Row }> }): { i: number; row: Record<string, unknown> } => {
-  const i = choose(seed, options, post.posts, 1, extra?.rootPosts, extra?.rootMetas, extra?.leasedRoot, extra?.boosts ?? extra?.roots)
+export const drawn = (arm: string, shared: Row[], options: Option[], post: { at_seq: number; posts: Post[] }, seed: number, timing: Omit<Timing, "draw_ms">, drawStart = performance.now(), extra?: { rootPosts?: Map<string, Post>; rootMetas?: Map<string, RootMeta>; leasedRoot?: string; boosts?: number[]; roots?: Array<{ root: Row }> }): { i: number; row: Record<string, unknown> } => {
+  const i = choose(seed, options, post.posts, 1, extra?.rootPosts, extra?.rootMetas, extra?.leasedRoot, extra?.boosts ?? extra?.roots, shared)
   return { i, row: selectionRow(arm, options, post, seed, i, { ...timing, draw_ms: Math.round(performance.now() - drawStart) }, 1, extra?.leasedRoot) }
 }
 

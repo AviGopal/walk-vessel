@@ -9,7 +9,7 @@ export type Row = { shape: string; id: string; seq: number; [k: string]: unknown
 export type Inner = { shape: string; pointer: Record<string, unknown> }
 export type ChildTemplate = { calls: Inner[]; inputs?: Array<Row | undefined> }
 export type Consume = { shape: string; binds: Record<string, string> }
-export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number }
+export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number; vessel_id?: string; consumed_refs?: string[] }
 type Runner = (c: Cand, sel: Row, pool: string[]) => Promise<{ transientCalleeFailure?: boolean } | void>
 type Answer = { ok: boolean; status: number; body: unknown; text: string; infra?: true; unsent?: true }
 
@@ -38,10 +38,11 @@ export const loopCall = async (shape: string, pointer: object, pause: (ms: numbe
 }
 export const writeRow = async (row: object): Promise<Row> => (await loopCall(SHAPE.RECORD_WRITE, { row, writer: VESSEL_ID, role: SHAPE.WALK }, undefined, undefined, false)) as Row
 
-let declared: Record<string, unknown> | null | undefined, consumes: Record<string, Consume[]> | null | undefined
+let declared: Record<string, unknown> | null | undefined, consumes: Record<string, Consume[]> | null | undefined, lastAnswers: Record<string, string> = {}
 export const declaredInputs = (): Record<string, unknown> | null | undefined => declared
 export const declaredConsumes = (): Record<string, Consume[]> | null | undefined => consumes
-export const forgetDeclaredInputs = (): void => { declared = undefined; consumes = undefined }
+export const declaredAnswers = (): Record<string, string> => lastAnswers
+export const forgetDeclaredInputs = (): void => { declared = undefined; consumes = undefined; lastAnswers = {} }
 const consumesOf = (raw: unknown): Record<string, Consume[]> | null => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const out: Record<string, Consume[]> = {}
@@ -62,7 +63,8 @@ export const shapeAnswers = async (): Promise<Record<string, string>> => {
     consumes = consumesOf(r?.shape_consumes ?? r?.content?.shape_consumes)
     const i = r?.shape_inputs ?? r?.content?.shape_inputs, a = r?.shape_answers ?? r?.content?.shape_answers
     declared = i && typeof i === "object" && !Array.isArray(i) && Object.keys(i).length > 0 ? i as Record<string, unknown> : null
-    return a && typeof a === "object" && !Array.isArray(a) ? Object.fromEntries(Object.entries(a as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string> : {}
+    lastAnswers = a && typeof a === "object" && !Array.isArray(a) ? Object.fromEntries(Object.entries(a as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string> : {}
+    return lastAnswers
   } catch { declared = null; consumes = null; return {} }
 }
 export const exists = async (shape: string): Promise<boolean> => ((await loopCall(SHAPE.VESSEL_CAPABILITY, { shape })) as { content: { vessels: unknown[] } }).content.vessels.length > 0
@@ -70,6 +72,7 @@ export const servers = async (shape: string): Promise<Set<string> | null> => {
   const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vessels = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels
   return r.ok && Array.isArray(vessels) ? new Set(vessels.map((v) => String(v.vesselId))) : null
 }
+export const liveVessels = async (shape: string): Promise<string[]> => { const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vs = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels; return r.ok && Array.isArray(vs) ? [...new Set(vs.map((v) => typeof v?.vesselId === "string" ? v.vesselId : "").filter(Boolean))].sort() : [] }
 
 type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null }
 const sharedServer = (s: Served | undefined): boolean => Boolean(s?.mine && s.its && [...s.its].some((v) => s.mine!.has(v)))
@@ -79,7 +82,9 @@ const answerServed = async (called: string, body: Record<string, unknown>): Prom
 }
 const recordFields = (sel: Row, shape: string, raw: Record<string, unknown>, callId: string) => {
   const fields = Object.fromEntries(Object.entries(raw).filter(([k]) => !OWN_FIELDS.has(k)))
-  return { fields, row: { ...fields, shape, selection_ref: sel.id, call_id: callId, input_refs: typeof sel.root === "string" ? [sel.root] : [sel.pool_refs].flat().map(String) } }
+  const baseRefs = typeof sel.root === "string" ? [sel.root] : [sel.pool_refs].flat().map(String)
+  const extraRefs = Array.isArray(sel.input_refs) ? sel.input_refs.map(String) : []
+  return { fields, row: { ...fields, shape, selection_ref: sel.id, call_id: callId, input_refs: [...new Set([...baseRefs, ...extraRefs])] } }
 }
 const recordAnswer = async (sel: Row, s: Served | undefined, body: Record<string, unknown>, callId: string): Promise<void> => {
   if (!sharedServer(s)) return
@@ -108,7 +113,7 @@ export const stop = async (): Promise<void> => {
 
 const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, callId: string, args?: { args: unknown; bound: Source[] }): Promise<{ ok: boolean; body?: unknown; transientCalleeFailure?: boolean }> => {
   const refs = [sel.id]
-  await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: STARTED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), input_refs: refs, ...(args ? { args: bounded(args.args, HOP_OUTPUT_MAX), bound: args.bound } : {}), ...(pointer.until !== undefined ? { until: pointer.until } : {}) })
+  await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: STARTED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), input_refs: refs, ...(typeof pointer.vessel_id === "string" ? { vessel_id: pointer.vessel_id } : {}), ...(args ? { args: bounded(args.args, HOP_OUTPUT_MAX), bound: args.bound } : {}), ...(pointer.until !== undefined ? { until: pointer.until } : {}) })
   inFlight.set(callId, sel)
   try {
     const { writer: _w, role: _r, ...forwarded } = pointer

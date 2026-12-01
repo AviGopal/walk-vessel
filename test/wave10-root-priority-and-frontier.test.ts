@@ -104,9 +104,9 @@ describe("Wave 10D — root priority, lease continuity, operational gaps, sig.ou
       expect(choose(s, options, posts, 1, undefined, undefined, hold.activeLease)).toBe(0)
     }
 
-    // Preempt on new person root
+    // New person root does not preempt an active non-overdue gap lease (symmetric horizons)
     const withPerson = [...roots, { root: { id: "p1", seq: 12, role: "person" } as any, rows: [], dues: [] }]
-    expect(nextLeaseState({ root: "g1", remaining: 5, seenPersonMaxSeq: 0 }, withPerson, options, 8, now).activeLease).toBeUndefined()
+    expect(nextLeaseState({ root: "g1", remaining: 5, seenPersonMaxSeq: 0 }, withPerson, options, 8, now).activeLease).toBe("g1")
     // Preempt on overdue deadline
     const overdue = [{ root: { id: "g1", seq: 10, role: "detector" } as any, rows: [], dues: [now - 1] }]
     expect(nextLeaseState({ root: "g1", remaining: 5, seenPersonMaxSeq: 0 }, overdue, options, 8, now).activeLease).toBeUndefined()

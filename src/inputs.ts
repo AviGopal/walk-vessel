@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 type Schema = Record<string, unknown>
 const KNOWN = new Set(["type", "required", "properties", "additionalProperties", "items", "enum", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "description", "title", "examples", "default"])
-const FORWARDING = new Set(["type"]), RUN = /[A-Za-z0-9+/=_-]{16,}/g, UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+const FORWARDING = new Set(["type", "vessel_id", "target_vessel_id"]), RUN = /[A-Za-z0-9+/=_-]{16,}/g, UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 const typeOf = (v: unknown): string => v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v
 const keyLike = (j: string): boolean => UUID.test(j) || (j.match(RUN) ?? []).some((r) => (/[A-Z]/.test(r) && /[a-z0-9]/.test(r)) || r.split(/[-_./:+=]/).some((p) => p.length >= 20 && /[a-z]/.test(p) && /[0-9]/.test(p)))
 export const shownValue = (v: unknown, cap: number): string => { const j = JSON.stringify(v) ?? String(v); return keyLike(j) ? `[value withheld, ${j.length} chars]` : j.length <= cap ? j : `${j.slice(0, cap - 3)}...` }

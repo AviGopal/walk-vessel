@@ -254,7 +254,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     expect(wScAlone).toBe(wScNoArm)
     // Owner rhythm weight overrides default 8; goalVectorOf distinguishes operational repo-less gaps
     expect(rootPriorityWeight([{ root: "r-op", cand: { rhythm: true, weight: 3 } }], [{ alpha: 2, beta: 2 }], "r-op")).toBe(3)
-    expect(goalVectorOf(row("gap", "detector", { gap_id: "maintenance:walk-trees:x", status: "open" }))).toEqual({ walkTreesReclaim: 1, posteriorDriftReport: 0.8 })
+    expect(goalVectorOf(row("gap", "detector", { gap_id: "maintenance:walk-trees:x", status: "open" }))).toEqual({ gapObservation: 1 })
 
     // Operational gap with explicit goal_vector keeps lease and produce/request/gap even after change_wanted wanted: false, and skips change_wanted/unscoped
     const rOpGap = row("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", goal_vector: { walkTreesReclaim: 1 } })

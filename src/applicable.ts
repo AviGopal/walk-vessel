@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { type Scope, bind, inputsOf, placeholders, repoOf } from "./bind"
-import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists } from "./calls"
+import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists, liveVessels } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { callProblem, shownValue } from "./inputs"
 
@@ -96,14 +96,13 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const r = paced.get(target); if (!r || r.retired === true || !(typeof r.every_rows === "number" && r.every_rows >= 1) || !idleNow || headNow === undefined) return false
     return headNow - Math.max(pool.filter((x) => (x.shape === SHAPE.SELECTION && String(x.a).startsWith(`${SHAPE.PRODUCE}/${target}/`)) || x.shape === target).reduce((m, x) => Math.max(m, x.seq), 0), r.seq) >= Number(r.every_rows)
   }
-  const rootRow = note.root === undefined ? undefined : byId.get(note.root)
-  const newestCw = pool.filter((r) => r.shape === "change_wanted" && (note.root === undefined || r.root === undefined || String(r.root) === note.root)).sort(bySeq).at(-1)
-  const cleanWantedFalse = rootRow?.shape === "gap" && rootRow.goal_vector === undefined && newestCw?.wanted === false && !pool.some((r) => r.seq > newestCw.seq && r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && note.shared?.has(r.id) !== true)
+  const rootRow = note.root === undefined ? undefined : byId.get(note.root), newestDec = pool.filter((r) => typeof r.wanted === "boolean" && (note.root === undefined || r.root === undefined || String(r.root) === note.root)).sort(bySeq).at(-1)
+  const cleanWantedFalse = rootRow?.shape === "gap" && rootRow.goal_vector === undefined && newestDec?.wanted === false && !pool.some((r) => r.seq > newestDec.seq && r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && note.shared?.has(r.id) !== true)
   const stability = pool.filter((r) => r.shape === SHAPE.STABILITY).sort(bySeq).at(-1), stabilityOk = stability === undefined || stability.keeps_up === true
-
+  const isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (rootRow?.goal_vector !== undefined && target === "change_wanted")) return false
+    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
     return true
@@ -140,6 +139,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const servedDetector = (u: string | undefined) => (x: Row): boolean => u !== undefined && x.role === SHAPE.DETECTOR && typeof x.served === "string" && x.served === u
   const newsSince = (seq: number, also: (x: Row) => boolean = () => false): boolean => pool.some((x) => x.seq > seq && (informs(x) || learned(x) || also(x)))
   const settled = (k: string, also?: (x: Row) => boolean) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row))).at(-1)
+  const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => { const vs = await liveVessels(type); return vs.length <= 1 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }] : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra })) }
   const producedTargets = new Set(schemas.map((s) => String(s.target))), vocab = declaredInputs()
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     if (type === EPHEMERAL_REQ) {
@@ -157,27 +157,28 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       const prior = settled(callKey(EPHEMERAL_REQ, steps))
       const gates = [...stepGaps, ...steps.flatMap((c) => unmet(c.shape, c.pointer)), ...(prior ? [prior.unserved ? `${steps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since` : `${steps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
       if (ok && !answered.has(r.id) && gates.length > 0) skipped.push({ id: r.id, unserved: gates, of: "request", ...(refsOfReasons(gates).length > 0 ? { against_refs: refsOfReasons(gates) } : {}) })
-      return ok && !answered.has(r.id) && gates.length === 0 ? [{ ...base, id: `${SHAPE.RUN}/ephemeral`, kind: SHAPE.RUN, pointer: { type: "ephemeral", calls: steps }, calls: steps, from: r.id, inputs: rootRow ? [rootRow] : [], reads: [r.shape] }] : []
+      return ok && !answered.has(r.id) && gates.length === 0 ? [{ ...base, id: `${SHAPE.RUN}/ephemeral`, kind: SHAPE.RUN, pointer: { type: "ephemeral", calls: steps }, calls: steps, from: r.id, inputs: rootRow ? [rootRow] : [], reads: [r.shape], consumed_refs: [r.id] }] : []
     }
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
     const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey)
     const gate = [...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
     if (served && !answered.has(r.id) && gate.length > 0) skipped.push({ id: r.id, unserved: gate, of: "request", ...(refsOfReasons(gate).length > 0 ? { against_refs: refsOfReasons(gate) } : {}) })
-    return served && !answered.has(r.id) && gate.length === 0 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: r.pointer as Record<string, unknown>, from: r.id, reads: [r.shape] }] : []
+    return served && !answered.has(r.id) && gate.length === 0 ? expandCall(type, r.pointer as Record<string, unknown>, { from: r.id, reads: [r.shape], consumed_refs: [r.id] }) : []
   }))
 
   const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target)), ...Object.values(declaredConsumes() ?? {}).flat().map((e) => e.shape)].filter((x) => x !== SHAPE.REQUEST))
   const ownPool = pool.filter((r) => note.shared?.has(r.id) !== true).sort(bySeq), frontierRow = ownPool.filter((r) => madeShapes.has(String(r.shape))).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
   const chained = frontierRow === undefined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
     const id = `${SHAPE.CALL}/${type}`, binders = list.filter((x) => Object.keys(x.binds).length > 0), gates = list.filter((x) => Object.keys(x.binds).length === 0)
-    if (askedIds.has(id) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
+    if (askedIds.has(id) || [...askedIds].some((x) => x.startsWith(`${id}@`)) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
     const src = binders.some((x) => x.shape === String(frontierRow.shape)) ? frontierRow : ownPool.filter((r) => binders.some((x) => x.shape === String(r.shape))).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
-    if (!src || !be || !gates.every((g) => { const lr = ownPool.filter((r) => r.shape === g.shape && r.seq > src.seq).at(-1); return lr !== undefined && lr.r !== 0 })) return []
+    const gateRows = src ? gates.map((g) => ownPool.filter((r) => r.shape === g.shape && r.seq > src.seq).at(-1)) : []
+    if (!src || !be || !gateRows.every((lr) => lr !== undefined && lr.r !== 0)) return []
     const fields = Object.entries(be.binds).map(([k, from]) => [k, src[from]] as const); if (fields.some(([, v]) => v === undefined)) return []
     const pointer: Record<string, unknown> = { ...Object.fromEntries(fields), type }, { type: _t, ...args } = pointer
-    if (pool.some((x) => x.shape === SHAPE.SELECTION && x.a === id && [frontierRow.id, src.id].includes(String((x.frontier as { id?: unknown } | undefined)?.id))) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
-    return [{ ...base, id, kind: SHAPE.CALL, pointer, reads: [...new Set([String(src.shape), ...gates.map((g) => g.shape)])], frontier: { id: frontierRow.id, shape: String(frontierRow.shape) } }]
+    if (pool.some((x) => x.shape === SHAPE.SELECTION && (x.a === id || String(x.a ?? "").startsWith(`${id}@`)) && [frontierRow.id, src.id].includes(String((x.frontier as { id?: unknown } | undefined)?.id))) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
+    return expandCall(type, pointer, { reads: [...new Set([String(src.shape), ...gates.map((g) => g.shape)])], frontier: { id: frontierRow.id, shape: String(frontierRow.shape) }, consumed_refs: [...new Set([src.id, frontierRow.id, ...gateRows.map((g) => g!.id)])] })
   }))
 
   const rhythms = new Map<string, Row>()
@@ -209,12 +210,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }))
   const inputs = templates.map((r) => note.root === undefined ? [] : inputsOf(pool, note.root, (r.sig as { in: string[] }).in, VESSEL_ID, repoOf(r.calls as Inner[])))
   const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[])) }
-  const childrenOf = templates.map((_r, i): Record<string, ChildTemplate> | undefined => {
-    if (walked[i].refs.size === 0) return undefined
-    const out = Object.create(null) as Record<string, ChildTemplate>
-    for (const ref of walked[i].refs) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }
-    return Object.keys(out).length > 0 ? out : undefined
-  })
+  const childrenOf = templates.map((_r, i): Record<string, ChildTemplate> | undefined => { if (walked[i].refs.size === 0) return undefined; const out = Object.create(null) as Record<string, ChildTemplate>; for (const ref of walked[i].refs) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }; return Object.keys(out).length > 0 ? out : undefined })
   const unboundIn = (calls: Inner[], scopeIn: Array<Row | undefined>, seenSet: ReadonlySet<string>, depth: number): string[] => {
     const scope: Scope = { sig: { in: scopeIn }, calls: [] }, out: string[] = []
     for (const c of calls) {
@@ -251,7 +247,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     return lastSeq !== undefined && !pool.some((x) => x.seq > lastSeq && takesIn(r)(x))
   }
   const run = templates.map((r, i) => ({ r, i })).filter(({ r, i }) => unserved[i].length === 0 && unbound[i].length === 0 && (scheduled.has(r.id) || !ranOrDone(r, i)))
-    .map(({ r, i }): Cand => { const rw = rhythms.get(r.id)?.weight; return { ...base, id: `${SHAPE.RUN}/${r.id}`, kind: SHAPE.RUN, calls: r.calls as Inner[], reads: [...(r.sig as { in: string[] }).in], inputs: inputs[i], ...(childrenOf[i] ? { children: childrenOf[i] } : {}), ...(scheduled.has(r.id) ? { rhythm: true as const, ...(typeof rw === "number" && Number.isFinite(rw) && rw > 0 ? { weight: rw } : {}) } : {}) } })
+    .map(({ r, i }): Cand => { const rw = rhythms.get(r.id)?.weight, refs = inputs[i].filter((x): x is Row => x !== undefined).map((x) => x.id); return { ...base, id: `${SHAPE.RUN}/${r.id}`, kind: SHAPE.RUN, calls: r.calls as Inner[], reads: [...(r.sig as { in: string[] }).in], inputs: inputs[i], ...(refs.length > 0 ? { consumed_refs: refs } : {}), ...(childrenOf[i] ? { children: childrenOf[i] } : {}), ...(scheduled.has(r.id) ? { rhythm: true as const, ...(typeof rw === "number" && Number.isFinite(rw) && rw > 0 ? { weight: rw } : {}) } : {}) } })
 
   const dues = note.dues ?? [], ahead = dues.filter((at) => at > now), chainedFlat = chained.flat()
   if (dues.some((at) => at <= now) && ahead.length === 0 && produce.flat().some((c) => c.pointer.type === SHAPE.OUTCOME)) note.overdue = true

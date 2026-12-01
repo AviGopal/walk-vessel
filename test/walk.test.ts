@@ -99,22 +99,22 @@ describe("candidates", () => {
       const repo = { shape: "repository", id: "rp1", seq: 5, role: "owner", writer: "owner", repo: "x", units: [], roles: [], retired: false }
       const needs = { shape: "requires", id: "rq1", seq: 6, role: "owner", writer: "owner", for: "fileContent", needs: "world_changed" }
       const after = await cellsOf([ask, sch, ch, req, repo, needs])
-      expect(before["produce/answer/ch1"]).toBe("produce/answer/ch1|world_changed,asker:person,age:0")
-      expect(before["call/fileContent"]).toBe("call/fileContent|request,asker:person,age:0")
+      expect(before["produce/answer/ch1"]).toBe("produce/answer/ch1|world_changed,asker:person")
+      expect(before["call/fileContent"]).toBe("call/fileContent|request,asker:person")
       expect(after["produce/answer/ch1"]).toBe(before["produce/answer/ch1"])
       expect(after["call/fileContent"]).toBe(before["call/fileContent"])
     })
     test("[MUST-FAIL] the first row of a shape the move reads is a new situation: its cell changes", async () => {
       const read = { shape: "fileContent", id: "f1", seq: 5, role: "walk", writer: "local-tools-x", path: "README.md", content: "x" }
       const after = await cellsOf([ask, sch, ch, req, read])
-      expect(after["produce/answer/ch1"]).toBe("produce/answer/ch1|fileContent,world_changed,asker:person,age:0")
+      expect(after["produce/answer/ch1"]).toBe("produce/answer/ch1|fileContent,world_changed,asker:person")
     })
     test("[MUST-FAIL] a wait reads nothing: its cell is the asker and the age only", async () => {
       const arm = { shape: "arm", id: "arm1", seq: 7, role: "owner", writer: "owner", arm: "treated" }
       const repo = { shape: "repository", id: "rp1", seq: 8, role: "owner", writer: "owner", repo: "x" }
       // Nothing else to do on the root (no schema, no request), so the wait is the move offered.
       const cells = await cellsOf([ask, arm, repo])
-      expect(cells["wait-for"]).toBe("wait-for|asker:person,age:0")
+      expect(cells["wait-for"]).toBe("wait-for|asker:person")
     })
   })
 
@@ -1279,7 +1279,7 @@ describe("cell context", () => {
 
   test("[MUST-FAIL] a cell's context is the shapes the move reads among rows the walk did not write, then the root's asker and age", () => {
     expect(cells.length).toBeGreaterThan(0)
-    for (const c of cells) expect(c.split("|")[1]).toBe("world_changed,asker:person,age:0")
+    for (const c of cells) expect(c.split("|")[1]).toBe("world_changed,asker:person")
     expect(selection?.cell_scheme).toBe("reads")
   })
 
@@ -1792,7 +1792,7 @@ describe("choosing among open requests", () => {
     expect(of("w2308", "produce/answer/ch1")).toHaveLength(1)
     expect(of("w117", "produce/answer/ch1")).toHaveLength(0)
     expect(of("w2308", "produce/answer/ch1")[0].context).toContain("asker:person")
-    expect(of("w2308", "produce/answer/ch1")[0].context).toContain("age:0")
+    expect(of("w2308", "produce/answer/ch1")[0].context).toContain("asker:person")
     expect(got.filter((o) => o.root === "w117")).toHaveLength(0) // its one move, a wait, is not offered beside another's move
     // a root has a move, so no wait is offered: a wait would hold both roots
     expect(got.filter((o) => o.cand.kind === "wait-for")).toHaveLength(0)

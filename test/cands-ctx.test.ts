@@ -44,7 +44,7 @@ describe("a selection names every option's cell", () => {
       expect(`${row.cands[i].id}|${row.cands[i].ctx}`).toBe(row.cell)
     }
     // the two roots' contexts differ in their tails: no one context is the row's
-    const tails = new Set(options.map((o) => o.context.slice(-2).join(",")))
+    const tails = new Set(options.map((o) => o.context.slice(-1).join(",")))
     expect(tails.size).toBe(2)
   })
 

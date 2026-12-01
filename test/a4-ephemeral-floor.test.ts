@@ -153,7 +153,7 @@ describe("A4 Ephemeral Floor multi-step execution & A2 psi scoring", () => {
       expect(skippedTb.filter((s) => s.id === "q1")).toEqual([])
 
       // Psi dot-product boosts choice without altering raw (alpha, beta) stored in selection.posts for V1.
-      expect(goalVectorOf(gap)).toEqual({ gapObservation: 1, gitLand: 0.6, gitDiff: 0.3 })
+      expect(goalVectorOf(gap)).toEqual({ gapObservation: 1 })
       const opt1 = { cand: eph!, pool: [gap, req], context: ["request"], cell: "c1", skipped: [], root: gap.id }
       const opt2 = { cand: { ...eph!, id: "run/other" }, pool: [gap, req], context: ["request"], cell: "c2", skipped: [], root: gap.id }
       const post: { at_seq: number; posts: Post[] } = {
@@ -165,7 +165,7 @@ describe("A4 Ephemeral Floor multi-step execution & A2 psi scoring", () => {
       }
       const boosts = boostsOf([opt1, opt2], post.posts, [{ root: gap }])
       expect(boosts![0]).toBe(1)
-      expect(boosts![1]).toBeCloseTo(3.6, 5)
+      expect(boosts![1]).toBeCloseTo(3.0, 5)
       let picked1 = 0
       for (let seed = 1; seed <= 40; seed++) {
         const d = drawn("treated", [ch], [opt1, opt2], post, seed, {
