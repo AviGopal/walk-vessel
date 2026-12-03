@@ -238,4 +238,35 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
       expect((await applicable([...pool, capObs], [], Date.now(), { root: "g-clr" })).some((c) => c.id.startsWith("produce/request/"))).toBe(true)
     } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
   })
+
+  test("[MUST-FAIL] openCapsOf parks roots whose request.none names an open capability gap with 0 stalls and wakes them on detector served", async () => {
+    const { applicable } = await import("../src/applicable")
+    const { openCapsOf, stalls } = await import("../src/loop")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
+      const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"], context: ["capabilityObservation", "failure"] })
+      const rule = r("stall_rule", "owner", 3, { after_rows: 10, ends_after: 3 })
+      const capGap = r("gap", "detector", 4, { gap_id: "wf:cap_z", status: "open", unserved: "cap_z" }, "g-cap")
+      const depGap = r("gap", "detector", 5, { gap_id: "hz:dep", status: "open" }, "g-dep")
+      const sel = r("selection", "walk", 6, { a: "produce/request/gap/ch1", root: "g-dep" }, "sel-d1")
+      const decl = r("request", "described", 7, { selection_ref: "sel-d1", root: "g-dep", none: "blocked pending cap_z support" }, "req-d1")
+      const shared = [ch, sc, rule]
+      const roots = [{ root: capGap, rows: [capGap] }, { root: depGap, rows: [depGap, sel, decl] }]
+      const oc = openCapsOf(shared, roots)
+      expect(oc).toEqual(["cap_z"])
+      expect((await applicable([...shared, depGap, sel, decl], [], Date.now(), { root: "g-dep", openCaps: oc })).some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+      expect(stalls(shared, roots, [{ root: "g-cap" }], 500, Date.now())).toEqual([])
+      // Once detector emits served: cap_z, openCaps clears and depGap wakes immediately.
+      const capObs = r("capabilityObservation", "detector", 20, { served: "cap_z" })
+      const ocAfter = openCapsOf([...shared, capObs], roots)
+      expect(ocAfter).toEqual([])
+      expect((await applicable([...shared, capObs, depGap, sel, decl], [], Date.now(), { root: "g-dep", openCaps: ocAfter })).some((c) => c.id.startsWith("produce/request/"))).toBe(true)
+    } finally { globalThis.fetch = realFetch }
+  })
 })

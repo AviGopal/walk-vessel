@@ -12,7 +12,7 @@ const callKey = (shape: string, args: unknown): string => JSON.stringify([shape,
 const argsOf = (p: Record<string, unknown>): Record<string, unknown> => { const { writer: _w, role: _r, type: _t, ...a } = p; return a }
 
 export type Skipped = { id: string; unserved: string[]; of?: "request" | "produce"; unbound?: string[]; against_refs?: string[] }
-export type Seen = { overdue?: boolean; awaits?: boolean; dues?: number[]; shared?: ReadonlySet<string>; root?: string; head?: number }
+export type Seen = { overdue?: boolean; awaits?: boolean; dues?: number[]; shared?: ReadonlySet<string>; root?: string; head?: number; openCaps?: string[] }
 export const installsRepoOrWalk = (xs: Row[], repo: unknown): boolean => xs.flatMap((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER ? [x.installed].flat().map((i) => (i ?? {}) as { repo?: unknown; vessel?: unknown }) : []).some((e) => (typeof e.repo === "string" && e.repo === repo) || e.vessel === VESSEL_ID)
 
 export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Date.now(), note: Seen = {}, answers: Record<string, string> = {}): Promise<Cand[]> => {
@@ -102,7 +102,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const vocab = declaredInputs(), isCleared = (u: string | undefined, seq: number, call?: unknown): boolean => u !== undefined && ((u === call && Boolean(vocab && u in vocab)) || pool.some((x) => x.seq > seq && x.role === SHAPE.DETECTOR && x.served === u)), isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    const unFails = pool.filter((f) => isUnservedFailure(f) && !isCleared(String(f.unserved), f.seq, f.call)), unParked = rootRow?.unserved === undefined && unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq), hasRepoDec = newestDec?.wanted === true && typeof newestDec.repo === "string" && newestDec.repo !== ""
+    const unFails = pool.filter((f) => isUnservedFailure(f) && !isCleared(String(f.unserved), f.seq, f.call)), unParked = rootRow?.unserved === undefined && ((unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq)) || Boolean(note.openCaps?.some((c) => pool.some((r) => r.shape === SHAPE.REQUEST && typeof r.none === "string" && r.none.includes(c))))), hasRepoDec = newestDec?.wanted === true && typeof newestDec.repo === "string" && newestDec.repo !== ""
     if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && (target === SHAPE.REQUEST || isWantedSchema(s))) || (variant(s) === "unscoped" && hasRepoDec) || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
