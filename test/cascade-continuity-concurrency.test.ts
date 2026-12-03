@@ -34,6 +34,12 @@ describe("Track 1A/1B: continuity across gap_id, unserved stall hold, and disjoi
     const served = r("capabilityObservation", "detector", 10, { served: "cap_z" })
     expect(unmatchedUnservedOf([rule, served], gap, [gap, fail])).toBeUndefined()
     expect(stalls([rule, served], [{ root: gap, rows: [gap, fail] }], [], 100, Date.now()).length).toBe(1)
+
+    // A later llm_completion outage + shape_served:llm_completion must NOT mask an earlier unmatched tool capability hold
+    const llmFail = r("failure", "walk", 6, { unserved: "llm_completion", root: "g-u" })
+    const llmServed = r("shape_served", "detector", 7, { served: "llm_completion" })
+    expect(unmatchedUnservedOf([rule, llmServed], gap, [gap, fail, llmFail])).toBe("cap_z")
+    expect(stalls([rule, llmServed], [{ root: gap, rows: [gap, fail, llmFail] }], [], 100, Date.now())).toEqual([])
   })
 
   test("[MUST-FAIL] conflictKey groups same-repo roots and separates disjoint repos/targets", async () => {

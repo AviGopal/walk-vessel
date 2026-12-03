@@ -150,8 +150,8 @@ const stallClock = (shared: Row[]): Clock => {
 const said = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === SHAPE.STALL && r.selection_ref === undefined
 const ended = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL
 export const unmatchedUnservedOf = (shared: Row[], root: Row, all: Row[]): string | undefined => {
-  const f = all.filter(worksOn(root, all)).filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === undefined && r.waits_for !== "person" && typeof r.unserved === "string" && r.unserved !== "").sort(bySeq).at(-1)
-  return f !== undefined && ![...shared, ...all].some((x) => x.seq > f.seq && x.role === SHAPE.DETECTOR && x.served === f.unserved) ? String(f.unserved) : undefined
+  const f = all.filter(worksOn(root, all)).filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === undefined && r.waits_for !== "person" && typeof r.unserved === "string" && r.unserved !== "" && r.unserved !== "llm_completion").sort(bySeq).findLast((r) => ![...shared, ...all].some((x) => x.seq > r.seq && x.role === SHAPE.DETECTOR && x.served === r.unserved))
+  return f !== undefined ? String(f.unserved) : undefined
 }
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock): { base: Row; said: Row[]; ends?: number; from?: Row } => {
   const rows = all.filter(worksOn(root, all)), answers = new Set<string>(); let stalled = false, row = root
