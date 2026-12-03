@@ -49,3 +49,52 @@ describe("Track 1A/1B: continuity across gap_id, unserved stall hold, and disjoi
     expect(maxSlotsOf([])).toBe(1)
   })
 })
+
+describe("Multi-step unmet pre-flight and unservedParked hold", () => {
+  test("[MUST-FAIL] multi-step ephemeral calls skip pre-flight unmet on later steps fed by earlier steps, while step 0 still enforces unmet", async () => {
+    const { applicable } = await import("../src/applicable")
+    const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "shapeDescriptions") return Response.json({ shape_answers: { s_edit: "editOut", s_commit: "commitOut" }, shape_inputs: { s_edit: { type: "object", properties: { cwd: { type: "string" } } }, s_commit: { type: "object", properties: { cwd: { type: "string" } } } } })
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      const ans = await shapeAnswers()
+      const reqRule = r("requires", "owner", 1, { for: "s_commit", needs: "editOut", where: { cwd: { "x-pointer": "cwd" } } })
+      const gap = r("gap", "detector", 2, { gap_id: "g:ms", status: "open" }, "g-ms")
+      const reqChain = r("request", "described", 3, { root: "g-ms", calls: [{ shape: "s_edit", pointer: { cwd: "/t/a" } }, { shape: "s_commit", pointer: { cwd: "{{ calls.0.output.cwd }}" } }] })
+      const cChain = await applicable([reqRule, gap, reqChain], [], Date.now(), { root: "g-ms" }, ans)
+      expect(cChain.some((c) => c.id === "run/ephemeral")).toBe(true)
+
+      const reqSolo = r("request", "described", 4, { root: "g-ms", calls: [{ shape: "s_commit", pointer: { cwd: "/t/a" } }] })
+      const skipped: any[] = []
+      const cSolo = await applicable([reqRule, gap, reqSolo], skipped, Date.now(), { root: "g-ms" }, ans)
+      expect(cSolo.some((c) => c.id === "run/ephemeral")).toBe(false)
+      expect(skipped.length).toBeGreaterThan(0)
+    } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
+  })
+
+  test("[MUST-FAIL] unservedParked holds produce/request after post-unserved decline until detector served arrives", async () => {
+    const { applicable } = await import("../src/applicable")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    try {
+      const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
+      const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"] })
+      const gap = r("gap", "detector", 3, { gap_id: "h:s1", status: "open" }, "g-s1")
+      const sel1 = r("selection", "walk", 4, { a: "call/probe", root: "g-s1" }, "sel-1")
+      const fail1 = r("failure", "walk", 5, { selection_ref: "sel-1", unserved: "cap_q", root: "g-s1" })
+      const decl = r("request", "described", 6, { none: "waiting on cap_q", root: "g-s1" })
+      const iw = r("infra_window", "owner", 7, { installed: [{ vessel: "walk-vessel" }] })
+      const held = await applicable([ch, sc, gap, sel1, fail1, decl, iw], [], Date.now(), { root: "g-s1" })
+      expect(held.some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+
+      const served = r("capabilityObservation", "detector", 8, { served: "cap_q" })
+      const woken = await applicable([ch, sc, gap, sel1, fail1, decl, iw, served], [], Date.now(), { root: "g-s1" })
+      expect(woken.some((c) => c.id.startsWith("produce/request/"))).toBe(true)
+    } finally { globalThis.fetch = realFetch }
+  })
+})

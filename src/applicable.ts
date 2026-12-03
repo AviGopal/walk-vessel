@@ -102,7 +102,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
+    const unFails = pool.filter((f) => isUnservedFailure(f) && !pool.some((x) => x.seq > f.seq && x.role === SHAPE.DETECTOR && x.served === f.unserved)), reqRows = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = reqRows.at(-1), unParked = unFails.length > 0 && reqRows.some((r) => r.seq > unFails[0]!.seq) && lastReq !== undefined && (typeof (lastReq.pointer as { type?: unknown } | undefined)?.type !== "string" && (!Array.isArray(lastReq.calls) || lastReq.calls.length === 0))
+    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST) || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
     return true
@@ -155,7 +156,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
         return []
       })
       const prior = settled(callKey(EPHEMERAL_REQ, steps))
-      const gates = [...stepGaps, ...steps.flatMap((c) => unmet(c.shape, c.pointer)), ...(prior ? [prior.unserved ? `${steps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since` : `${steps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
+      const gates = [...stepGaps, ...steps.flatMap((c, idx) => idx > 0 && (JSON.stringify(c.pointer).includes("{{") || reqs.some((q) => String(q.for) === c.shape && steps.slice(0, idx).some((p) => answers[p.shape] === String(q.needs)))) ? [] : unmet(c.shape, c.pointer)), ...(prior ? [prior.unserved ? `${steps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since` : `${steps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
       if (ok && !answered.has(r.id) && gates.length > 0) skipped.push({ id: r.id, unserved: gates, of: "request", ...(refsOfReasons(gates).length > 0 ? { against_refs: refsOfReasons(gates) } : {}) })
       return ok && !answered.has(r.id) && gates.length === 0 ? [{ ...base, id: `${SHAPE.RUN}/ephemeral`, kind: SHAPE.RUN, pointer: { type: "ephemeral", calls: steps }, calls: steps, from: r.id, inputs: rootRow ? [rootRow] : [], reads: [r.shape], consumed_refs: [r.id] }] : []
     }
