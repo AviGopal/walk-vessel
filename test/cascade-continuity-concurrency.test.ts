@@ -98,3 +98,84 @@ describe("Multi-step unmet pre-flight and unservedParked hold", () => {
     } finally { globalThis.fetch = realFetch }
   })
 })
+
+describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral prefix slice, and unblocks weight", () => {
+  test("[MUST-FAIL] llm_completion 502 cools failing channel while keeping healthy sibling and single-channel fallback", async () => {
+    const { applicable } = await import("../src/applicable")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    try {
+      const now = 1_700_000_200_000
+      const ch1 = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m-bad" } }] }, "ch-bad")
+      const ch2 = r("channel", "owner", 2, { calls: [{ pointer: { type: "llm_completion", model: "m-ok" } }] }, "ch-ok")
+      const sc = r("shape_schema", "owner", 3, { target: "request", variant: "gap", inputs: ["gap"] })
+      const gap = r("gap", "detector", 4, { gap_id: "g:cc", status: "open" }, "g-cc")
+      const selBad = r("selection", "walk", 5, { a: "produce/request/gap/ch-bad", root: "g-cc" }, "sel-bad")
+      const failBad = { ...r("failure", "walk", 6, { selection_ref: "sel-bad", status: 502, unserved: "llm_completion", root: "g-cc" }), t: new Date(now - 10_000).toISOString() } as Row
+      const cands = await applicable([ch1, ch2, sc, gap, selBad, failBad], [], now, { root: "g-cc" })
+      expect(cands.map((c) => c.id)).toContain("produce/request/gap/ch-ok")
+      expect(cands.map((c) => c.id)).not.toContain("produce/request/gap/ch-bad")
+      // Single-channel fallback never drops the only channel
+      const single = await applicable([ch1, sc, gap, selBad, failBad], [], now, { root: "g-cc" })
+      expect(single.map((c) => c.id)).toContain("produce/request/gap/ch-bad")
+    } finally { globalThis.fetch = realFetch }
+  })
+
+  test("[MUST-FAIL] unParked holds produce/request after any post-unserved request until detector served arrives", async () => {
+    const { applicable } = await import("../src/applicable")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    try {
+      const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
+      const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"], context: ["capabilityObservation"] })
+      const gap = r("gap", "detector", 3, { gap_id: "h:s2", status: "open" }, "g-s2")
+      const sel1 = r("selection", "walk", 4, { a: "call/probe", root: "g-s2" }, "sel-p1")
+      const fail1 = r("failure", "walk", 5, { selection_ref: "sel-p1", unserved: "cap_z", root: "g-s2" })
+      const selProd = r("selection", "walk", 6, { a: "produce/request/gap/ch1", root: "g-s2" }, "sel-pr1")
+      const req2 = r("request", "described", 7, { selection_ref: "sel-pr1", root: "g-s2", calls: [{ shape: "probe", pointer: { target: "x" } }] }, "req-2")
+      const held = await applicable([ch, sc, gap, sel1, fail1, selProd, req2], [], Date.now(), { root: "g-s2" })
+      expect(held.some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+      const served = r("capabilityObservation", "detector", 8, { served: "cap_z" })
+      const woken = await applicable([ch, sc, gap, sel1, fail1, selProd, req2, served], [], Date.now(), { root: "g-s2" })
+      expect(woken.some((c) => c.id.startsWith("produce/request/"))).toBe(true)
+    } finally { globalThis.fetch = realFetch }
+  })
+
+  test("[MUST-FAIL] change_wanted/unscoped is suppressed once wanted:true with repo exists, and trailing unmet git_land slices prefix", async () => {
+    const { applicable } = await import("../src/applicable")
+    const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "shapeDescriptions") return Response.json({ shape_answers: { fs_edit: "fileEditResult", git_commit: "gitCommitResult", git_land: "gitLand" }, shape_inputs: { fs_edit: { type: "object", properties: { path: { type: "string" } } }, git_commit: { type: "object", properties: { cwd: { type: "string" } } }, git_land: { type: "object", properties: { cwd: { type: "string" } } } } })
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      const ans = await shapeAnswers()
+      const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
+      const cwSc = r("shape_schema", "owner", 2, { target: "change_wanted", variant: "unscoped", inputs: ["gap"], context: ["fileContent"] })
+      const reqLand = r("requires", "owner", 3, { for: "git_land", needs: "land_verdict", where: { r: 1 } })
+      const gap = r("gap", "detector", 4, { gap_id: "wf:u", status: "open" }, "g-u")
+      const cw = r("change_wanted", "described", 5, { wanted: true, repo: "demo", root: "g-u" })
+      const fc = r("fileContent", "walk", 6, { path: "/a", root: "g-u" })
+      const reqBatch = r("request", "described", 7, { root: "g-u", calls: [{ shape: "fs_edit", pointer: { path: "/a" } }, { shape: "git_commit", pointer: { cwd: "/t" } }, { shape: "git_land", pointer: { cwd: "/t" } }] })
+      const cands = await applicable([ch, cwSc, reqLand, gap, cw, fc, reqBatch], [], Date.now(), { root: "g-u" }, ans)
+      expect(cands.some((c) => c.id.startsWith("produce/change_wanted/unscoped"))).toBe(false)
+      const eph = cands.find((c) => c.id === "run/ephemeral")
+      expect(eph).toBeDefined()
+      expect(eph!.calls.map((c) => c.shape)).toEqual(["fs_edit", "git_commit"])
+    } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
+  })
+
+  test("[MUST-FAIL] rootPriorityWeight scales with unblocks contingency count", async () => {
+    const { rootPriorityWeight } = await import("../src/loop")
+    const opts = [{ root: "r-cap" }, { root: "r-plain" }]
+    const posts = [{ alpha: 2, beta: 2 }, { alpha: 2, beta: 2 }]
+    const rPosts = new Map([["r-cap", { alpha: 2, beta: 2 }], ["r-plain", { alpha: 2, beta: 2 }]])
+    const rMetas = new Map([["r-cap", { role: "detector", demandCount: 5, remSteps: 2, unblocks: 7 }], ["r-plain", { role: "detector", demandCount: 5, remSteps: 2 }]])
+    const wCap = rootPriorityWeight(opts, posts, "r-cap", 1, rPosts, rMetas)
+    const wPlain = rootPriorityWeight(opts, posts, "r-plain", 1, rPosts, rMetas)
+    expect(wCap / wPlain).toBeCloseTo(29, 5)
+  })
+})

@@ -19,10 +19,10 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const have = new Set(pool.map((r) => r.shape)), byId = new Map(pool.map((r) => [r.id, r])), bySeq = (a: Row, b: Row) => a.seq - b.seq
   const variant = (r: Row): string => String(r.variant ?? "")
   const schemas = [...new Map(pool.filter((r) => r.shape === SHAPE.SHAPE_SCHEMA).sort(bySeq).map((r) => [`${String(r.target)}|${variant(r)}`, r])).values()]
-  const chKey = (r: Row): string => { const m = Array.isArray(r.calls) && typeof r.calls[0] === "object" && r.calls[0] !== null ? (r.calls[0] as { pointer?: { model?: unknown } }).pointer?.model : undefined; return typeof m === "string" && m.length > 0 ? `model:${m}` : `calls:${JSON.stringify(r.calls ?? null)}` }
-  const channels = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true)
-
   const ts = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" ? Date.parse(v) : Number.NaN
+  const chKey = (r: Row): string => { const m = Array.isArray(r.calls) && typeof r.calls[0] === "object" && r.calls[0] !== null ? (r.calls[0] as { pointer?: { model?: unknown } }).pointer?.model : undefined; return typeof m === "string" && m.length > 0 ? `model:${m}` : `calls:${JSON.stringify(r.calls ?? null)}` }
+  const liveCh = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true), coolCh = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && f.unserved === "llm_completion" && now - ts(f.t) < 360_000).map((f) => String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1))), channels = liveCh.some((c) => !coolCh.has(c.id)) ? liveCh.filter((c) => !coolCh.has(c.id)) : liveCh
+
   const fieldMeets = (r: Row, k: string, v: unknown, ptr?: Record<string, unknown>): boolean => {
     if (typeof v === "object" && v !== null && !Array.isArray(v)) {
       if ("x-pointer" in v) { const p = ptr?.[String((v as Record<string, unknown>)["x-pointer"])]; return p !== undefined && fieldMeets(r, k, p, ptr) }
@@ -102,8 +102,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    const unFails = pool.filter((f) => isUnservedFailure(f) && !pool.some((x) => x.seq > f.seq && x.role === SHAPE.DETECTOR && x.served === f.unserved)), reqRows = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = reqRows.at(-1), unParked = unFails.length > 0 && reqRows.some((r) => r.seq > unFails[0]!.seq) && lastReq !== undefined && (typeof (lastReq.pointer as { type?: unknown } | undefined)?.type !== "string" && (!Array.isArray(lastReq.calls) || lastReq.calls.length === 0))
-    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST) || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
+    const unFails = pool.filter((f) => isUnservedFailure(f) && !pool.some((x) => x.seq > f.seq && x.role === SHAPE.DETECTOR && x.served === f.unserved)), unParked = rootRow?.unserved === undefined && unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq), hasRepoDec = newestDec?.wanted === true && typeof newestDec.repo === "string" && newestDec.repo !== ""
+    if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && (target === SHAPE.REQUEST || isWantedSchema(s))) || (variant(s) === "unscoped" && hasRepoDec) || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
     return true
@@ -155,10 +155,11 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
         }
         return []
       })
-      const prior = settled(callKey(EPHEMERAL_REQ, steps))
-      const gates = [...stepGaps, ...steps.flatMap((c, idx) => idx > 0 && (JSON.stringify(c.pointer).includes("{{") || reqs.some((q) => String(q.for) === c.shape && steps.slice(0, idx).some((p) => answers[p.shape] === String(q.needs)))) ? [] : unmet(c.shape, c.pointer)), ...(prior ? [prior.unserved ? `${steps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since` : `${steps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
+      const stepUnmet = (c: Inner, idx: number): string[] => idx > 0 && (JSON.stringify(c.pointer).includes("{{") || reqs.some((q) => String(q.for) === c.shape && steps.slice(0, idx).some((p) => answers[p.shape] === String(q.needs)))) ? [] : unmet(c.shape, c.pointer)
+      const cut = steps.findIndex((c, idx) => stepUnmet(c, idx).length > 0), runSteps = cut > 0 && stepGaps.length === 0 ? steps.slice(0, cut) : steps, prior = settled(callKey(EPHEMERAL_REQ, runSteps))
+      const gates = [...stepGaps, ...(cut === 0 || stepGaps.length > 0 ? steps.flatMap(stepUnmet) : []), ...(prior ? [prior.unserved ? `${runSteps[0]?.shape ?? "ephemeral"}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since` : `${runSteps[0]?.shape ?? "ephemeral"}: prior run was refused here (row ${prior.seq})`] : [])]
       if (ok && !answered.has(r.id) && gates.length > 0) skipped.push({ id: r.id, unserved: gates, of: "request", ...(refsOfReasons(gates).length > 0 ? { against_refs: refsOfReasons(gates) } : {}) })
-      return ok && !answered.has(r.id) && gates.length === 0 ? [{ ...base, id: `${SHAPE.RUN}/ephemeral`, kind: SHAPE.RUN, pointer: { type: "ephemeral", calls: steps }, calls: steps, from: r.id, inputs: rootRow ? [rootRow] : [], reads: [r.shape], consumed_refs: [r.id] }] : []
+      return ok && !answered.has(r.id) && gates.length === 0 ? [{ ...base, id: `${SHAPE.RUN}/ephemeral`, kind: SHAPE.RUN, pointer: { type: "ephemeral", calls: runSteps }, calls: runSteps, from: r.id, inputs: rootRow ? [rootRow] : [], reads: [r.shape], consumed_refs: [r.id] }] : []
     }
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
