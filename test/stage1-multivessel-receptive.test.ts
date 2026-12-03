@@ -125,6 +125,6 @@ describe("Stage 1 walk-vessel multi-vessel, receptive-field, and lineage", () =>
       { cand: { id: "call/z_op", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c2", skipped: [], root: "a1" },
     ]
     const ls = nextLeaseState({ root: "g1", remaining: 5, ticksUsed: 1, seenPersonMaxSeq: 0 }, [{ root: rGap, rows: [rGap] }, { root: rAsk, rows: [rAsk] }], optsLease, 8, now)
-    expect(ls.activeLease).toBeUndefined()
+    expect(ls.activeLease).toBe("g1")
   })
 })

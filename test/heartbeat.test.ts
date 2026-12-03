@@ -2,7 +2,7 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 
-const heartbeatSource = readFileSync(`${import.meta.dir}/heartbeat.ts`, "utf8")
+const heartbeatSource = readFileSync(`${import.meta.dir}/../src/heartbeat.ts`, "utf8")
 
 describe("heartbeat proto-dict", () => {
   it("[MUST-FAIL] register default written accumulator uses Object.create(null)", () => {
