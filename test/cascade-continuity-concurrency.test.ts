@@ -184,4 +184,58 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
     const wPlain = rootPriorityWeight(opts, posts, "r-plain", 1, rPosts, rMetas)
     expect(wCap / wPlain).toBeCloseTo(29, 5)
   })
+
+  test("[MUST-FAIL] execute records answer row when shape_answers maps called to body.shape even if vesselCapability(body.shape) is empty", async () => {
+    const { execute, shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
+    const realFetch = globalThis.fetch
+    const written: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "shapeDescriptions") return Response.json({ shape_answers: { target_inspect: "targetDescriptor" }, shape_inputs: { target_inspect: { type: "object", properties: { target: { type: "string" } } } } })
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: p.shape === "target_inspect" ? [{ vesselId: "horizon-vessel" }] : [] } })
+      if (p.type === "record_write") { written.push(p.row as Record<string, unknown>); return Response.json({ ...(p.row as object), id: `w-${written.length}`, seq: written.length }) }
+      return Response.json({ shape: "targetDescriptor", target: "/bin/sensor-a", kind: "cli" })
+    }) as typeof fetch
+    try {
+      await shapeAnswers()
+      await execute({ id: "run/ephemeral", kind: "run", pointer: {}, t: "", calls: [{ shape: "target_inspect", pointer: { target: "/bin/sensor-a" } }] },
+        { shape: "selection", id: "sel-ti", seq: 10, root: "g-ti", pool_refs: ["g-ti"] })
+      expect(written.some((w) => w.shape === "targetDescriptor" && w.target === "/bin/sensor-a")).toBe(true)
+      const ended = written.find((w) => w.shape === "hop" && w.phase === "ended")
+      expect(ended?.unrecorded).toBeUndefined()
+    } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
+  })
+
+  test("[MUST-FAIL] unParked and unmatchedUnservedOf clear call===unserved failures once registered in declaredInputs while holding internal capability failures", async () => {
+    const { applicable } = await import("../src/applicable")
+    const { unmatchedUnservedOf } = await import("../src/loop")
+    const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      const p = JSON.parse(String(init?.body)).pointer as Record<string, unknown>
+      if (p.type === "shapeDescriptions") return Response.json({ shape_answers: { concept_write: "conceptStored", target_probe: "probeObservation" }, shape_inputs: { concept_write: { type: "object" }, target_probe: { type: "object" } } })
+      if (p.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({})
+    }) as typeof fetch
+    try {
+      await shapeAnswers()
+      const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
+      const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"], context: ["failure", "capabilityObservation"] })
+      const gap = r("gap", "detector", 3, { gap_id: "hz:s", status: "open" }, "g-clr")
+      const sel1 = r("selection", "walk", 4, { a: "call/target_probe", root: "g-clr" }, "sel-tp")
+      const failCap = r("failure", "walk", 5, { selection_ref: "sel-tp", call: "target_probe", unserved: "cli_stdin" })
+      const sel2 = r("selection", "walk", 6, { a: "call/concept_write", root: "g-clr" }, "sel-cw")
+      const failReg = r("failure", "walk", 7, { selection_ref: "sel-cw", call: "concept_write", unserved: "concept_write" })
+      const selPr = r("selection", "walk", 8, { a: "produce/request/gap/ch1", root: "g-clr" }, "sel-pr")
+      const req = r("request", "described", 9, { selection_ref: "sel-pr", root: "g-clr", calls: [{ shape: "target_probe", pointer: {} }] }, "req-clr")
+      const pool = [ch, sc, gap, sel1, failCap, sel2, failReg, selPr, req]
+      // concept_write is in declaredInputs() so unmatchedUnservedOf skips it and reports cli_stdin; root stays parked.
+      expect(unmatchedUnservedOf([], gap, pool)).toBe("cli_stdin")
+      expect((await applicable(pool, [], Date.now(), { root: "g-clr" })).some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+      // Once detector serves cli_stdin, concept_write does NOT keep the root parked.
+      const capObs = r("capabilityObservation", "detector", 10, { served: "cli_stdin" })
+      expect(unmatchedUnservedOf([capObs], gap, pool)).toBeUndefined()
+      expect((await applicable([...pool, capObs], [], Date.now(), { root: "g-clr" })).some((c) => c.id.startsWith("produce/request/"))).toBe(true)
+    } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
+  })
 })

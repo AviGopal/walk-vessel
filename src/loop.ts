@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { type Seen, type Skipped, applicable, installsRepoOrWalk } from "./applicable"
-import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, execute, loopCall, recordSkipped, shapeAnswers, stopped, writeRow } from "./calls"
+import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, declaredInputs, execute, loopCall, recordSkipped, shapeAnswers, stopped, writeRow } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { type Post, draw, pick } from "./draw"
 type EpRoot = { root: Row; rows: Row[]; awaits?: boolean; dues?: number[]; delta?: boolean }
@@ -65,8 +65,8 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
   const detBoost = options.some((o) => o.root === root && isDetCand(o.cand)) && options.some((o) => !isDetCand(o.cand)) ? 256 : 1
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
-  const idsFactor = pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5)
   const meta = rootMetas?.get(root), activeRoots = new Set(options.map((o) => o.root))
+  const idsFactor = Math.max(meta?.unblocks ? 0.5 : 0, pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5))
   const diversity = meta?.category === "self_check" && rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check") ? 0.5 : 1
   const its = options.flatMap((o, idx) => (o.root === root && movePosts[idx] !== undefined ? [{ p: movePosts[idx]!, b: boosts?.[idx] ?? 1 }] : []))
   const bestP = its.length > 0 ? Math.max(...its.map(({ p, b }) => Math.min(1, (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5) * b))) : pHat
@@ -150,7 +150,7 @@ const stallClock = (shared: Row[]): Clock => {
 const said = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === SHAPE.STALL && r.selection_ref === undefined
 const ended = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL
 export const unmatchedUnservedOf = (shared: Row[], root: Row, all: Row[]): string | undefined => {
-  const f = all.filter(worksOn(root, all)).filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === undefined && r.waits_for !== "person" && typeof r.unserved === "string" && r.unserved !== "" && r.unserved !== "llm_completion").sort(bySeq).findLast((r) => ![...shared, ...all].some((x) => x.seq > r.seq && x.role === SHAPE.DETECTOR && x.served === r.unserved))
+  const vocab = declaredInputs(), f = all.filter(worksOn(root, all)).filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === undefined && r.waits_for !== "person" && typeof r.unserved === "string" && r.unserved !== "" && r.unserved !== "llm_completion").sort(bySeq).findLast((r) => !(r.unserved === r.call && vocab && r.unserved in vocab) && ![...shared, ...all].some((x) => x.seq > r.seq && x.role === SHAPE.DETECTOR && x.served === r.unserved))
   return f !== undefined ? String(f.unserved) : undefined
 }
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock): { base: Row; said: Row[]; ends?: number; from?: Row } => {
@@ -219,7 +219,7 @@ export const chain = async (): Promise<void> => {
     if (rootCells.length > 0) { const byCell = new Map(rootCells.map((rc, idx) => [rc, allPosts[cells.length + idx]])); rootPosts = new Map<string, Post>(); for (const o of options) if (o.rootCell && !rootPosts.has(o.root) && byCell.has(o.rootCell)) rootPosts.set(o.root, byCell.get(o.rootCell)!) }
     const posteriorMs = ms(t2), rootMetas = new Map<string, RootMeta>(), blockedCap = new Map<string, number>()
     for (const { root, rows } of roots) { const u = unmatchedUnservedOf(shared, root, rows); if (u) blockedCap.set(u, (blockedCap.get(u) ?? 0) + 1) }
-    for (const { root, rows } of roots) { const m = typeof root.meta === "object" && root.meta !== null ? (root.meta as Record<string, unknown>) : undefined, mc = Number(root.count ?? root.root_count ?? m?.count ?? m?.distinct_roots ?? 0), ub = typeof root.unserved === "string" ? (blockedCap.get(root.unserved) ?? 0) : 0; rootMetas.set(root.id, { role: String(root.role), ...(typeof root.category === "string" ? { category: root.category } : {}), ...(ub > 0 ? { unblocks: ub } : {}), demandCount: (Number.isFinite(mc) ? mc : 0) + ub * 4 + (Array.isArray(root.input_refs) ? root.input_refs.length : 0) + rows.filter((x) => x.shape === root.shape && x.id !== root.id).length, remSteps: 2 }) }
+    for (const { root, rows } of roots) { const m = typeof root.meta === "object" && root.meta !== null ? (root.meta as Record<string, unknown>) : undefined, mc = Number(root.count ?? root.root_count ?? m?.count ?? m?.distinct_roots ?? 0), hasGv = typeof root.goal_vector === "object" && root.goal_vector !== null, woke = shared.some((x) => x.role === SHAPE.DETECTOR && typeof x.served === "string" && rows.some((r) => r.seq < x.seq && r.unserved === x.served)), ub = (typeof root.unserved === "string" ? (blockedCap.get(root.unserved) ?? 0) : 0) + (woke ? 4 : hasGv ? 2 : 0); rootMetas.set(root.id, { role: String(root.role), ...(typeof root.category === "string" ? { category: root.category } : {}), ...(ub > 0 ? { unblocks: ub } : {}), demandCount: (Number.isFinite(mc) ? mc : 0) + ub * 4 + (Array.isArray(root.input_refs) ? root.input_refs.length : 0) + rows.filter((x) => x.shape === root.shape && x.id !== root.id).length, remSteps: hasGv ? 1 : 2 }) }
     const sliceHops = sliceHopsOf(shared); let leaseKey: string | undefined, leaseState: { activeLease?: string; seenPersonMaxSeq: number } = nextLeaseState(undefined, freeRoots, options, sliceHops, now)
     for (const [k, l] of leases) { if (inFlight.has(k)) continue; const st = nextLeaseState(l, freeRoots, options, sliceHops, now); if (st.activeLease) { leaseKey = k; leaseState = st; break } }
     const t3 = performance.now(), { i, row } = drawn(arm, shared, options, post, Date.now() >>> 0, { episodes_ms: episodesMs, episodes_reads: epReads, choices_ms: choicesMs, posterior_ms: posteriorMs, posterior_reads: postReads, cands: options.length, cells: new Set(cells).size }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease, roots: freeRoots })

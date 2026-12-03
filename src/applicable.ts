@@ -99,10 +99,10 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const rootRow = note.root === undefined ? undefined : byId.get(note.root), newestDec = pool.filter((r) => typeof r.wanted === "boolean" && (note.root === undefined || r.root === undefined || String(r.root) === note.root)).sort(bySeq).at(-1)
   const cleanWantedFalse = rootRow?.shape === "gap" && rootRow.goal_vector === undefined && newestDec?.wanted === false && !pool.some((r) => r.seq > newestDec.seq && r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && note.shared?.has(r.id) !== true)
   const stability = pool.filter((r) => r.shape === SHAPE.STABILITY).sort(bySeq).at(-1), stabilityOk = stability === undefined || stability.keeps_up === true
-  const isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
+  const vocab = declaredInputs(), isCleared = (u: string | undefined, seq: number, call?: unknown): boolean => u !== undefined && ((u === call && Boolean(vocab && u in vocab)) || pool.some((x) => x.seq > seq && x.role === SHAPE.DETECTOR && x.served === u)), isWantedSchema = (s: Row): boolean => variant(s) === "unscoped" || typeof ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.wanted) === "object"
   const produce = await Promise.all(ready.filter((s) => {
     const target = String(s.target)
-    const unFails = pool.filter((f) => isUnservedFailure(f) && !pool.some((x) => x.seq > f.seq && x.role === SHAPE.DETECTOR && x.served === f.unserved)), unParked = rootRow?.unserved === undefined && unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq), hasRepoDec = newestDec?.wanted === true && typeof newestDec.repo === "string" && newestDec.repo !== ""
+    const unFails = pool.filter((f) => isUnservedFailure(f) && !isCleared(String(f.unserved), f.seq, f.call)), unParked = rootRow?.unserved === undefined && unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq), hasRepoDec = newestDec?.wanted === true && typeof newestDec.repo === "string" && newestDec.repo !== ""
     if ((cleanWantedFalse && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && (target === SHAPE.REQUEST || isWantedSchema(s))) || (variant(s) === "unscoped" && hasRepoDec) || (rootRow?.goal_vector !== undefined && isWantedSchema(s))) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
@@ -121,7 +121,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const requests = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), declined = requests.length > 0 && !callable(requests[requests.length - 1])
   const EPHEMERAL_REQ = "__ephemeral__", latestReq = new Map<string, Row>()
   for (const r of declined ? [] : requests.filter(callable)) latestReq.set(typeof (r.pointer as { type?: unknown } | undefined)?.type === "string" ? String((r.pointer as { type: string }).type) : EPHEMERAL_REQ, r)
-  const refusedHere = (f: Row): boolean => isUnservedFailure(f) || (f.shape === SHAPE.FAILURE && f.role === SHAPE.WALK && (f.blames === "request" || f.kind === "too_big"))
+  const refusedHere = (f: Row): boolean => (isUnservedFailure(f) && !(f.unserved === f.call && vocab && String(f.unserved) in vocab)) || (f.shape === SHAPE.FAILURE && f.role === SHAPE.WALK && (f.blames === "request" || f.kind === "too_big"))
   const startedOf = new Map(pool.filter((h) => h.shape === SHAPE.HOP && h.phase === STARTED).map((h) => [String(h.call_id), h]))
   const refused = pool.filter(refusedHere).sort(bySeq).flatMap((f) => {
     const sel = byId.get(String(f.selection_ref)), a = String(sel?.a ?? ""), unserved = isUnservedFailure(f) ? String(f.unserved) : undefined
@@ -141,7 +141,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const newsSince = (seq: number, also: (x: Row) => boolean = () => false): boolean => pool.some((x) => x.seq > seq && (informs(x) || learned(x) || also(x)))
   const settled = (k: string, also?: (x: Row) => boolean) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row))).at(-1)
   const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => { const vs = await liveVessels(type); return vs.length <= 1 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }] : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra })) }
-  const producedTargets = new Set(schemas.map((s) => String(s.target))), vocab = declaredInputs()
+  const producedTargets = new Set(schemas.map((s) => String(s.target)))
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     if (type === EPHEMERAL_REQ) {
       const steps = callsOfReq(r), ok = (await Promise.all(steps.map((c) => exists(c.shape)))).every(Boolean)

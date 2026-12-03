@@ -78,7 +78,7 @@ type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null
 const sharedServer = (s: Served | undefined): boolean => Boolean(s?.mine && s.its && [...s.its].some((v) => s.mine!.has(v)))
 const answerServed = async (called: string, body: Record<string, unknown>): Promise<Served | undefined> => {
   const shape = body.shape; if (typeof shape !== "string" || shape === called || "seq" in body || "writer" in body) return undefined
-  const [mine, its] = await Promise.all([servers(called), servers(shape)]); return { shape, mine, its }
+  const [mine, rawIts] = await Promise.all([servers(called), servers(shape)]); return { shape, mine, its: lastAnswers[called] === shape ? mine : rawIts }
 }
 const recordFields = (sel: Row, shape: string, raw: Record<string, unknown>, callId: string) => {
   const fields = Object.fromEntries(Object.entries(raw).filter(([k]) => !OWN_FIELDS.has(k)))
