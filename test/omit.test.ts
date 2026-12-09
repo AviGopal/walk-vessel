@@ -57,10 +57,10 @@ describe("the episodes read names what the walk does not read back", () => {
     discovery?.stop()
   })
 
-  test("[MUST-FAIL] every episodes read names the selection's cands, posts and timing; no other read or write the walk makes carries omit", () => {
+  test("[MUST-FAIL] episodes reads retain selection cands, posts, and timing without omit stripping", () => {
     const episodes = pointers.filter((p) => p.type === "record_read" && p.roots === "all")
     expect(episodes.length).toBeGreaterThanOrEqual(3)
-    for (const p of episodes) expect(p.omit).toEqual({ selection: NAMED })
+    for (const p of episodes) expect("omit" in p).toBe(false)
     const others = pointers.filter((p) => !(p.type === "record_read" && p.roots === "all"))
     expect(["record_wait_exact", "posterior", "record_write", "record_wait"].filter((t) => !others.some((p) => p.type === t))).toEqual([])
     expect(others.filter((p) => "omit" in p).map((p) => p.type)).toEqual([])

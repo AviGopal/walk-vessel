@@ -8,7 +8,7 @@ type Episodes = { at_seq?: number; shared: Row[]; roots: EpRoot[] }
 type ChoiceEntry = { key: string; items: Cand[]; skipped: Skipped[]; overdue: boolean }
 type Option = { cand: Cand; pool: Row[]; context: string[]; cell: string; skipped: Skipped[]; root: string; rootCell?: string; out?: string[] }
 export type Held = { moving: Set<string>; still: Array<{ root: string; pool: Row[]; skipped: Skipped[] }> }
-export type RootMeta = { role?: string; category?: string; demandCount?: number; remSteps?: number; unblocks?: number }
+export type RootMeta = { role?: string }
 export type RootLease = { root: string; gapId?: unknown; remaining: number; ticksUsed?: number; seenPersonMaxSeq: number }
 export const conflictKey = ({ root, rows }: EpRoot): string => { const rp = root.repo ?? rows.findLast((r) => typeof r.repo === "string")?.repo; return typeof rp === "string" && rp !== "" ? `repo:${rp}` : typeof root.target === "string" && root.target !== "" ? `target:${root.target}` : isGapId(root.gap_id) ? `gap:${JSON.stringify(root.gap_id)}` : `root:${root.id}` }
 export type Timing = { episodes_ms: number; episodes_reads: number; choices_ms: number; posterior_ms: number; posterior_reads: number; draw_ms: number; cands: number; cells: number }
@@ -23,7 +23,7 @@ export const mergeEpisodes = (cache: Map<string, Row[]>, ep: Episodes): Episodes
   return { ...(typeof ep.at_seq === "number" ? { at_seq: ep.at_seq } : {}), shared: ep.shared, roots }
 }
 export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), answers: Record<string, string> = {}, arm?: Row, head?: number, held?: Held, cache?: Map<string, ChoiceEntry>, openCaps = openCapsOf(shared, roots)): Promise<Option[]> => {
-  const out: Option[] = [], waits = new Map<string, Option>(), moving = new Set<string>(), everyRoot = new Set(shared.map((r) => r.id)), ansSig = cache ? JSON.stringify(answers) : "", shNoStab = shared.filter((r) => r.shape !== SHAPE.STABILITY), sharedSig = `${shNoStab.at(-1)?.seq ?? 0}:${shNoStab.length}:${String(shared.findLast((r) => r.shape === SHAPE.STABILITY)?.keeps_up)}:${openCaps.join(",")}`; let overdue = false
+  const out: Option[] = [], waits = new Map<string, Option>(), moving = new Set<string>(), everyRoot = new Set(shared.map((r) => r.id)), ansSig = cache ? JSON.stringify(answers) : "", shNoStab = shared.filter((r) => r.shape !== SHAPE.STABILITY), sharedSig = `${shNoStab.at(-1)?.seq ?? 0}:${shNoStab.length}:${String(shared.findLast((r) => r.shape === SHAPE.STABILITY)?.keeps_up)}:${openCaps.join(",")}`; let overdue = false, nextRhy: number | undefined
   for (const { root, rows, awaits, dues } of roots) {
     const ids = new Set(rows.map((r) => r.id)), pool = [...shared.filter((r) => !ids.has(r.id)), ...rows].sort((x, y) => x.seq - y.seq)
     const mine = worksOn(root, rows), work = pool.filter((r) => everyRoot.has(r.id) || mine(r)), armBeside = roots.length > 1 && (awaits === false || (awaits === undefined && root.shape === SHAPE.ARM))
@@ -33,22 +33,29 @@ export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), 
     if (hit !== undefined && hit.key === cKey) { foundCands = hit.items; skipped = hit.skipped; rootOverdue = hit.overdue } else {
       skipped = []; const seen: Seen = { awaits, dues, shared: new Set(shared.filter((r) => !ids.has(r.id)).map((r) => r.id)), root: root.id, head, openCaps }
       const found = await applicable(work, skipped, now, seen, answers); foundCands = armBeside ? found.filter((c) => c.rhythm === true) : found; rootOverdue = seen.overdue === true
+      if (seen.nextRhythmAt !== undefined) nextRhy = Math.min(nextRhy ?? Infinity, seen.nextRhythmAt)
       if (canCache) cache.set(root.id, { key: cKey, items: foundCands, skipped, overdue: rootOverdue })
     }
     if (foundCands.length > 0 || armBeside) { held?.moving.add(root.id); moving.add(root.id) } else if (skipped.length > 0) held?.still.push({ root: root.id, pool, skipped })
     overdue = overdue || rootOverdue
     const latestByShape = new Map<string, Row>(); for (const r of work) if (!BOOKKEEPING.has(r.shape)) latestByShape.set(r.shape, r)
     const tokenOf = (s: string): string => { const r = latestByShape.get(s); return r !== undefined && (r.r === 0 || r.ok === false || r.passed === false) ? `!${s}` : s }
-    const tail = [`asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
+    const catTag = typeof root.category === "string" && root.category !== "" ? [`cat:${root.category}`] : []
+    const tail = [...catTag, `asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
+    const epExtraShapes = root.shape === SHAPE.ARM ? [] : [...new Set(rows.filter((r) => r.role === SHAPE.DESCRIBED && r.shape !== SHAPE.REQUEST && r.shape !== "answer" && r.shape !== SHAPE.OUTCOME && r.shape !== SHAPE.DUE && r.shape !== SHAPE.ACTIVITY_TEMPLATE && r.shape !== SHAPE.SHAPE_SCHEMA).map((r) => String(r.shape)))].sort().slice(0, 6)
     for (const cand of foundCands) {
-      const candOut = cand.kind === SHAPE.CALL ? [answers[String(cand.pointer.type ?? cand.id.slice(5).split("@")[0])]].filter(Boolean) : cand.kind === SHAPE.RUN ? [...new Set(cand.calls.map((c) => answers[c.shape]).filter(Boolean))] : []
-      const context = [...[...new Set(cand.reads ?? [])].filter((s) => latestByShape.has(s)).sort().map(tokenOf), ...tail]
+      const leafCalls = (cs: typeof cand.calls): typeof cand.calls => cs.flatMap((c) => c.shape === SHAPE.ACTIVITY_TEMPLATE ? leafCalls(cand.children?.[String((c.pointer as { template_ref?: unknown })?.template_ref ?? "")]?.calls ?? []) : [c])
+      const candOut = cand.kind === SHAPE.CALL ? [answers[String(cand.pointer.type ?? cand.id.slice(5).split("@")[0])]].filter(Boolean)
+        : cand.kind === SHAPE.RUN ? [...new Set(leafCalls(cand.calls).map((c) => answers[c.shape]).filter(Boolean))]
+        : cand.kind === SHAPE.PRODUCE ? (cand.targets && cand.targets.length > 0 ? cand.targets : [String(cand.pointer.type ?? "")].filter(Boolean)) : []
+      const baseReads = cand.kind === SHAPE.RUN ? [...(cand.reads ?? []), ...epExtraShapes] : (cand.reads ?? [])
+      const context = [...[...new Set(baseReads)].filter((s) => latestByShape.has(s)).sort().map(tokenOf), ...tail]
       const o: Option = { cand, pool, context, cell: [cand.id, context.join(",")].join("|"), skipped, root: root.id, ...(cand.kind !== SHAPE.WAIT_FOR ? { rootCell } : {}), ...(candOut.length > 0 ? { out: candOut } : {}) }
       if (cand.kind !== SHAPE.WAIT_FOR) { out.push(o); continue }
       const prev = waits.get(cand.id); if (!prev || Number(cand.pointer.until ?? Infinity) < Number(prev.cand.pointer.until ?? Infinity)) waits.set(cand.id, o)
     }
   }
-  const due = stallDue(shared, roots.filter(({ root }) => !moving.has(root.id)), now)
+  const sDue = stallDue(shared, roots.filter(({ root }) => !moving.has(root.id)), now), due = sDue !== undefined && nextRhy !== undefined ? Math.min(sDue, nextRhy) : (sDue ?? nextRhy)
   const capped = (o: Option): Option => due === undefined ? o : { ...o, cand: { ...o.cand, pointer: { ...o.cand.pointer, until: Math.max(now, Math.min(Number(o.cand.pointer.until ?? Infinity), due)) } } }
   const offered = out.length > 0 ? out : overdue ? [] : [...waits.values()].map(capped)
   if (offered.length > 0 || roots.length === 0 || arm === undefined) return offered
@@ -56,48 +63,80 @@ export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), 
   const cand: Cand = { pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
   return [capped({ cand, pool: [...shared, arm].sort((x, y) => x.seq - y.seq), context: ["idle"], cell: `${cand.id}|idle`, skipped: [], root: arm.id })]
 }
-const isDetCand = (c?: { id?: string; kind?: string }): boolean => c?.kind === SHAPE.CALL || (c?.kind === SHAPE.RUN && c.id !== `${SHAPE.RUN}/ephemeral`)
 export const sliceHopsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort(bySeq).at(-1)?.slice_hops; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1 }
 export const maxSlotsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort(bySeq).at(-1)?.max_concurrent; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? Math.min(4, n) : 1 }
-export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; kind?: string; rhythm?: true; weight?: number } }>, movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, boosts?: number[]): number => {
+export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; kind?: string; rhythm?: true; weight?: number } }>, _movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, _boosts?: number[]): number => {
   const rCand = options.find((o) => o.root === root && o.cand?.rhythm === true)?.cand
   const rhythmBoost = rCand ? (typeof rCand.weight === "number" && Number.isFinite(rCand.weight) && rCand.weight > 0 ? rCand.weight : 8) : 1
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
-  const detBoost = options.some((o) => o.root === root && isDetCand(o.cand)) && options.some((o) => !isDetCand(o.cand)) ? 256 : 1
-  const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, tot = rp.alpha + rp.beta, pHat = tot > 0 ? rp.alpha / tot : 0.5
-  const meta = rootMetas?.get(root), activeRoots = new Set(options.map((o) => o.root))
-  const idsFactor = Math.max(meta?.unblocks ? 0.5 : 0, pHat + (tot > 0 ? Math.sqrt((pHat * (1 - pHat)) / (tot + 1)) : 0.5))
-  const diversity = meta?.category === "self_check" && rootMetas !== undefined && [...activeRoots].some((r) => rootMetas.get(r)?.category !== "self_check") ? 0.5 : 1
-  const its = options.flatMap((o, idx) => (o.root === root && movePosts[idx] !== undefined ? [{ p: movePosts[idx]!, b: boosts?.[idx] ?? 1 }] : []))
-  const bestP = its.length > 0 ? Math.max(...its.map(({ p, b }) => Math.min(1, (p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5) * b))) : pHat
-  return Math.max(1e-2, w * rhythmBoost * detBoost * diversity * idsFactor * (1 + (meta?.unblocks ?? 0) * 4) * (1 + Math.min(1.5, Math.log1p(Math.max(0, meta?.demandCount ?? 0)))) * Math.pow(Math.max(0.25, bestP), Math.max(0, Math.min(6, meta?.remSteps ?? 0))))
+  const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, pHat = rp.alpha + rp.beta > 0 ? rp.alpha / (rp.alpha + rp.beta) : 0.5
+  const activeRoles = rootMetas ? [...new Set(options.map((o) => rootMetas.get(o.root)?.role))] : []
+  const role = rootMetas?.get(root)?.role, hasInteractive = activeRoles.includes(SHAPE.PERSON) || activeRoles.includes("operator")
+  const roleScale = hasInteractive ? (role === SHAPE.PERSON || role === "operator" ? 10 : 0.25) : rhythmBoost
+  return Math.max(1e-2, w * roleScale * pHat)
 }
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now)), leased = prev ? roots.find(({ root }) => root.id === prev.root || (isGapId(prev.gapId) && root.shape === "gap" && JSON.stringify(root.gap_id) === JSON.stringify(prev.gapId))) : undefined, leasedId = leased?.root.id ?? prev?.root
-  const wantedFalse = leased !== undefined && leased.root.goal_vector === undefined && leased.rows.filter((r) => typeof r.wanted === "boolean" && worksOn(leased.root, leased.rows)(r)).sort(bySeq).at(-1)?.wanted === false
-  const hasChained = prev !== undefined && options.some((o) => o.root === leasedId && o.cand.frontier !== undefined), preempt = anyOverdue || options.some((o) => o.cand.rhythm === true)
-  const valid = prev !== undefined && leasedId !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !preempt && !wantedFalse && options.some((o) => o.root === leasedId && o.cand.kind !== SHAPE.WAIT_FOR)
+  const hasChained = prev !== undefined && options.some((o) => o.root === leasedId && o.cand.frontier !== undefined)
+  const valid = prev !== undefined && leasedId !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && options.some((o) => o.root === leasedId && o.cand.kind !== SHAPE.WAIT_FOR)
   return { ...(valid ? { activeLease: leasedId } : {}), seenPersonMaxSeq: personMaxSeq }
 }
-const SCALE = 2 ** 30, postMean = (p: Post): number => p.alpha + p.beta > 0 ? p.alpha / (p.alpha + p.beta) : 0.5
-const logicalMoveKey = (o: { cand?: Cand }, j: number): string => o.cand?.kind === SHAPE.PRODUCE && typeof o.cand.pointer?.via_ref === "string" ? `produce:${String(o.cand.pointer.type ?? "")}:${String(o.cand.pointer.variant ?? "")}` : o.cand?.kind === SHAPE.CALL && typeof o.cand.vessel_id === "string" ? `call:${String(o.cand.pointer?.type ?? o.cand.id.slice(5).split("@")[0])}` : `idx:${j}`
-export const goalVectorOf = (root: Row | undefined, shared?: Row[]): Record<string, number> => {
+const SCALE = 2 ** 30
+const logicalMoveKey = (o: { cand?: Cand; id?: string; kind?: string }, j: number): string => {
+  if (o.cand?.kind === SHAPE.PRODUCE && typeof o.cand.pointer?.via_ref === "string") return `produce:${String(o.cand.pointer.type ?? "")}:${String(o.cand.pointer.variant ?? "")}`
+  if (o.cand?.kind === SHAPE.CALL && typeof o.cand.vessel_id === "string") return `call:${String(o.cand.pointer?.type ?? o.cand.id.slice(5).split("@")[0])}`
+  const rawId = typeof o.id === "string" ? o.id : ""
+  if (o.cand === undefined && o.kind === SHAPE.PRODUCE && rawId.startsWith("produce/")) { const segs = rawId.split("/"); if (segs.length >= 4) return `produce:${segs[1]}:${segs[2]}`; if (segs.length === 3) return `produce:${segs[1]}:` }
+  if (o.cand === undefined && o.kind === SHAPE.CALL && rawId.startsWith("call/") && rawId.includes("@")) return `call:${rawId.slice(5).split("@")[0]}`
+  return `idx:${j}`
+}
+export const goalVectorOf = (root: Row | undefined, shared?: Row[], _epRows?: Row[]): Record<string, number> => {
   if (root === undefined) return {}; if (typeof root.goal_vector === "object" && root.goal_vector !== null && !Array.isArray(root.goal_vector)) return root.goal_vector as Record<string, number>
   const g: Record<string, number> = {}; if (root.shape === "gap" || root.role === SHAPE.DETECTOR) g.gapObservation = 1
   const outSchema = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.role === SHAPE.OWNER && String(r.target) === SHAPE.OUTCOME && !r.variant).sort(bySeq).at(-1)
   for (const e of [outSchema?.evidence ?? []].flat()) { const sh = typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined; if (typeof sh === "string" && sh !== "") g[sh] = 1 }
   if (Object.keys(g).length === 0 && (root.role === SHAPE.PERSON || root.role === "operator")) g.answer = 1
   const cons = declaredConsumes(), ans = declaredAnswers()
-  if (cons) for (let hop = 0; hop < 2; hop++) for (const [tool, list] of Object.entries(cons)) { const outW = g[ans[tool] ?? ""]; if (outW !== undefined) for (const c of list) if (Object.keys(c.binds).length > 0) g[c.shape] = Math.max(g[c.shape] ?? 0, outW * 0.6) }
+  const tpls = (shared ?? []).filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true), schs = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.retired !== true)
+  const callAnsShapes = [...new Set([...Object.values(ans), ...tpls.flatMap((t) => { const o = (t.sig as { out?: unknown } | undefined)?.out; return Array.isArray(o) ? o.map(String) : [] })])].filter(Boolean)
+  for (let hop = 0; hop < 2; hop++) {
+    if (cons) for (const [tool, list] of Object.entries(cons)) { const outW = g[ans[tool] ?? ""]; if (outW !== undefined) for (const c of list) if (Object.keys(c.binds).length > 0) g[c.shape] = Math.max(g[c.shape] ?? 0, outW * 0.6) }
+    for (const t of tpls) {
+      const sig = t.sig as { in?: unknown; out?: unknown } | undefined; if (!Array.isArray(sig?.in) || !Array.isArray(sig?.out)) continue
+      const outW = Math.max(0, ...sig.out.map((s) => g[String(s)] ?? 0)); if (outW > 0) for (const s of sig.in) if (typeof s === "string" && s !== "") g[s] = Math.max(g[s] ?? 0, outW * 0.7)
+    }
+    for (const s of schs) {
+      const outW = g[String(s.target ?? "")]; if (outW === undefined || outW <= 0) continue
+      if ([s.inputs ?? [], s.context ?? []].flat().some((e) => typeof e === "object" && e !== null && (e as { answers_a_call?: unknown }).answers_a_call === true)) for (const ca of callAnsShapes) g[ca] = Math.max(g[ca] ?? 0, outW * 0.6)
+      for (const e of [s.inputs ?? []].flat()) { const sh = typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape ?? "") : String(e ?? ""); if (sh !== "") g[sh] = Math.max(g[sh] ?? 0, outW * 0.6) }
+    }
+  }
+  const supersededSchs = new Set(schs.flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
+  for (const s of schs) {
+    const tgt = String(s.target ?? ""); if (s.role !== SHAPE.DESCRIBED || tgt === "" || supersededSchs.has(tgt)) continue
+    if ([s.inputs ?? []].flat().some((e) => (typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape ?? "") : String(e ?? "")) === String(root.shape))) g[tgt] = Math.max(g[tgt] ?? 0, 1)
+  }
   return g
 }
-export const boostsOf = (options: Array<{ root: string; out?: string[] }>, posts: Post[], roots?: Array<{ root: Row }>, shared?: Row[]): number[] | undefined => {
+export const boostsOf = (options: Array<{ root: string; out?: string[] }>, posts: Post[], roots?: Array<{ root: Row; rows?: Row[] }>, shared?: Row[]): number[] | undefined => {
   if (roots === undefined || (!posts.some((p) => p.psi !== undefined) && !options.some((o) => (o.out?.length ?? 0) > 0))) return undefined
-  const byRoot = new Map(roots.map(({ root }) => [root.id, root]))
-  return options.map((o, idx) => { const psi = posts[idx]?.psi, decl = o.out ? new Set(o.out) : undefined; if (!psi && !decl) return 1; let dot = 0; for (const [k, w] of Object.entries(goalVectorOf(byRoot.get(o.root), shared))) dot += Math.max(psi?.[k] ?? 0, decl?.has(k) ? 1 : 0) * w; return 1 + Math.max(0, dot) })
+  const byRoot = new Map(roots.map((x) => [x.root.id, x])), schs = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.retired !== true)
+  const sup = new Set(schs.flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
+  const coinedTargets = new Set(schs.filter((s) => s.role === SHAPE.DESCRIBED && !sup.has(String(s.target ?? ""))).map((s) => String(s.target)))
+  return options.map((o, idx) => {
+    const psi = posts[idx]?.psi, hasPsi = psi !== undefined && Object.keys(psi).length > 0, decl = o.out ? new Set(o.out) : undefined
+    if (!hasPsi && !decl) return 1
+    let dot = 0
+    for (const [k, w] of Object.entries(goalVectorOf(byRoot.get(o.root)?.root, shared))) {
+      if (hasPsi && w < 1 && !coinedTargets.has(k)) continue
+      const reachP = coinedTargets.has(k) && decl?.has(k) ? Math.max(psi?.[k] ?? 0, 1) : hasPsi ? (psi![k] ?? 0) : (decl?.has(k) ? 1 : 0)
+      dot = Math.max(dot, reachP * w)
+    }
+    return 1 + Math.max(0, dot)
+  })
 }
-export const choose = (seed: number, options: Array<{ root: string; cand?: Cand; out?: string[] }>, posts: Post[], w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, leasedRoot?: string, rootsOrBoosts?: Array<{ root: Row }> | number[], shared?: Row[]): number => {
+export const choose = (seed: number, options: Array<{ root: string; cand?: Cand; id?: string; kind?: string; out?: string[] }>, posts: Post[], w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, leasedRoot?: string, rootsOrBoosts?: Array<{ root: Row }> | number[], shared?: Row[]): number => {
   const boosts = Array.isArray(rootsOrBoosts) && (rootsOrBoosts.length === 0 || typeof rootsOrBoosts[0] === "number") ? (rootsOrBoosts as number[]) : boostsOf(options, posts, rootsOrBoosts as Array<{ root: Row }> | undefined, shared)
   const roots = [...new Set(options.map((o) => o.root))]
   let root: string
@@ -105,11 +144,11 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   else { const weights = roots.map((r) => rootPriorityWeight(options, posts, r, w, rootPosts, rootMetas, boosts)); let x = (pick(seed, SCALE) / SCALE) * weights.reduce((a, b) => a + b, 0); root = roots.find((_, j) => (x -= weights[j]) < 0) ?? roots[roots.length - 1] }
   const its = options.flatMap((o, j) => (o.root === root ? [j] : [])), byMove = new Map<string, number[]>()
   for (const j of its) { const k = logicalMoveKey(options[j]!, j); byMove.set(k, [...(byMove.get(k) ?? []), j]) }
-  const groups = [...byMove.values()], bOf = (idxs: number[]) => boosts ? idxs.map((j) => boosts[j] ?? 1) : undefined
-  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]), bOf(its))]
-  const reps = groups.map((g) => g.reduce((best, j) => { const mj = postMean(posts[j]) * (boosts?.[j] ?? 1), mb = postMean(posts[best]) * (boosts?.[best] ?? 1); return mj !== mb ? (mj > mb ? j : best) : (posts[j].alpha + posts[j].beta) < (posts[best].alpha + posts[best].beta) ? j : best }, g[0]))
-  const win = groups[draw(seed, reps.map((j) => posts[j]), bOf(reps))]!
-  return win.length === 1 ? win[0]! : win[draw((seed ^ 0x9e3779b9) >>> 0, win.map((j) => posts[j]), bOf(win))]
+  const msScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.ms).filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0), min = obs.length > 0 ? Math.min(...obs) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const m = posts[j]?.ms; return typeof m === "number" && Number.isFinite(m) && m > min ? Math.max(floor, (min / m) ** p) : 1 } }
+  const groups = [...byMove.values()], sc = (idxs: number[], floor: number, p: number) => { const f = msScale(idxs, floor, p), v = idxs.map((j) => (boosts?.[j] ?? 1) * f(j)); return v.some((x) => x !== 1) ? v : undefined }
+  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5))]!
+  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1))]!)
+  return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5))]!
 }
 export const asEpisodes = (read: unknown): Episodes => Array.isArray(read) ? { shared: [], roots: read.length > 0 ? [{ root: read[0] as Row, rows: read as Row[] }] : [] } : (read as Episodes)
 const isObject = (a: unknown): a is Record<string, unknown> => !!a && typeof a === "object" && !Array.isArray(a)
@@ -133,7 +172,7 @@ export const selectionRow = (arm: string, options: Option[], post: { at_seq: num
   const { cand: a, context, root } = options[i]
   return {
     shape: SHAPE.SELECTION, arm, cands: options.map((o) => ({ id: o.cand.id, kind: o.cand.kind, root: o.root, ctx: o.context.join(",") })),
-    posts: post.posts.map((p) => ({ alpha: p.alpha, beta: p.beta, ...(typeof p.from === "string" ? { from: p.from } : {}) })),
+    posts: post.posts.map((p) => ({ alpha: p.alpha, beta: p.beta, ...(typeof p.from === "string" ? { from: p.from } : {}), ...(typeof p.ms === "number" ? { ms: p.ms } : {}) })),
     posts_seq: post.at_seq, seed, a: a.id, ...(a.from ? { from: a.from } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.vessel_id ? { vessel_id: a.vessel_id } : {}), cell: options[i].cell, context, cell_scheme: "reads", root,
     ...(options[i].rootCell ? { root_cell: options[i].rootCell } : {}), ...(leasedRoot && root === leasedRoot ? { leased_root: leasedRoot } : {}), pool_refs: [root], ...(a.consumed_refs && a.consumed_refs.length > 0 ? { input_refs: [...new Set([root, ...a.consumed_refs])] } : {}), timing,
   }
@@ -153,9 +192,18 @@ export const unmatchedUnservedOf = (shared: Row[], root: Row, all: Row[], openCa
   const vocab = declaredInputs(), mine = all.filter(worksOn(root, all)), f = mine.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === undefined && r.waits_for !== "person" && typeof r.unserved === "string" && r.unserved !== "" && r.unserved !== "llm_completion").sort(bySeq).findLast((r) => !(r.unserved === r.call && vocab && r.unserved in vocab) && ![...shared, ...all].some((x) => x.seq > r.seq && x.role === SHAPE.DETECTOR && x.served === r.unserved))
   return f !== undefined ? String(f.unserved) : root.unserved === undefined ? openCaps.find((c) => mine.some((r) => r.shape === SHAPE.REQUEST && typeof r.none === "string" && r.none.includes(c))) : undefined
 }
+const isAwaitingAnswerOutcome = (rows: Row[], root: Row): boolean => {
+  const graded = new Set<string>()
+  for (const r of rows) if (r.shape === SHAPE.OUTCOME) for (const id of [r.input_refs, r.evidence_refs].flat()) if (id !== undefined) graded.add(String(id))
+  const latestAns = rows.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && (r.root === undefined || String(r.root) === root.id)).sort(bySeq).at(-1)
+  if (latestAns === undefined) return false
+  return !rows.some((x) => x.seq > latestAns.seq && ((x.shape === SHAPE.HOP && x.phase === "ended" && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN)) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && (x.root === undefined || String(x.root) === root.id))))
+}
+
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: string[] = []): { base: Row; said: Row[]; ends?: number; from?: Row } => {
   const rows = all.filter(worksOn(root, all)), answers = new Set<string>(); let stalled = false, row = root
   if (unmatchedUnservedOf(shared, root, all, openCaps) !== undefined) return { base: row, said: [] }
+  if (isAwaitingAnswerOutcome(rows, root)) return { base: row, said: [] }
   for (const r of [...rows].sort(bySeq)) {
     if (said(r)) { stalled = true; continue } else if (ended(r)) continue
     const under = r.shape === SHAPE.SELECTION ? r.id : String(r.selection_ref)
@@ -204,7 +252,7 @@ export const chain = async (): Promise<void> => {
   while (!stopped()) {
     if (inFlight.size >= maxSlots) { await Promise.race(inFlight.values()); continue }
     const ms = (t0: number) => Math.round(performance.now() - t0); let epReads = 0, postReads = 0; const t0 = performance.now()
-    const read = await readUntil(() => { epReads++; return loopCall(SHAPE.RECORD_READ, { episode: VESSEL_ID, roots: "all", omit: UNREAD, arm: "beside", after_seq: epSeq }) }, isEpisodes, "episodes")
+    const read = await readUntil(() => { epReads++; return loopCall(SHAPE.RECORD_READ, { episode: VESSEL_ID, roots: "all", arm: "beside", after_seq: epSeq }) }, isEpisodes, "episodes")
     if (read === undefined) break
     const episodesMs = ms(t0), merged = mergeEpisodes(epCache, asEpisodes(read)), { shared, roots } = merged; maxSlots = maxSlotsOf(shared)
     if (typeof merged.at_seq === "number") epSeq = merged.at_seq; for (const id of choiceCache.keys()) if (!epCache.has(id)) choiceCache.delete(id)
@@ -217,9 +265,7 @@ export const chain = async (): Promise<void> => {
     if (raw === undefined) break
     const allPosts = pickRootPosts(raw), post = { at_seq: raw.at_seq, posts: allPosts.slice(0, cells.length) }; head = post.at_seq; let rootPosts: Map<string, Post> | undefined
     if (rootCells.length > 0) { const byCell = new Map(rootCells.map((rc, idx) => [rc, allPosts[cells.length + idx]])); rootPosts = new Map<string, Post>(); for (const o of options) if (o.rootCell && !rootPosts.has(o.root) && byCell.has(o.rootCell)) rootPosts.set(o.root, byCell.get(o.rootCell)!) }
-    const posteriorMs = ms(t2), rootMetas = new Map<string, RootMeta>(), blockedCap = new Map<string, number>()
-    for (const { root, rows } of roots) { const u = unmatchedUnservedOf(shared, root, rows, openCaps); if (u) blockedCap.set(u, (blockedCap.get(u) ?? 0) + 1) }
-    for (const { root, rows } of roots) { const m = typeof root.meta === "object" && root.meta !== null ? (root.meta as Record<string, unknown>) : undefined, mc = Number(root.count ?? root.root_count ?? m?.count ?? m?.distinct_roots ?? 0), hasGv = typeof root.goal_vector === "object" && root.goal_vector !== null, woke = shared.some((x) => x.role === SHAPE.DETECTOR && typeof x.served === "string" && rows.some((r) => r.seq < x.seq && (r.unserved === x.served || (typeof r.none === "string" && r.none.includes(x.served))))), ub = (typeof root.unserved === "string" ? (blockedCap.get(root.unserved) ?? 0) : 0) + (woke ? 4 : hasGv ? 2 : 0); rootMetas.set(root.id, { role: String(root.role), ...(typeof root.category === "string" ? { category: root.category } : {}), ...(ub > 0 ? { unblocks: ub } : {}), demandCount: (Number.isFinite(mc) ? mc : 0) + ub * 4 + (Array.isArray(root.input_refs) ? root.input_refs.length : 0) + rows.filter((x) => x.shape === root.shape && x.id !== root.id).length, remSteps: hasGv ? 1 : 2 }) }
+    const posteriorMs = ms(t2), rootMetas = new Map<string, RootMeta>(roots.map(({ root }) => [root.id, { role: String(root.role) }]))
     const sliceHops = sliceHopsOf(shared); let leaseKey: string | undefined, leaseState: { activeLease?: string; seenPersonMaxSeq: number } = nextLeaseState(undefined, freeRoots, options, sliceHops, now)
     for (const [k, l] of leases) { if (inFlight.has(k)) continue; const st = nextLeaseState(l, freeRoots, options, sliceHops, now); if (st.activeLease) { leaseKey = k; leaseState = st; break } }
     const t3 = performance.now(), { i, row } = drawn(arm, shared, options, post, Date.now() >>> 0, { episodes_ms: episodesMs, episodes_reads: epReads, choices_ms: choicesMs, posterior_ms: posteriorMs, posterior_reads: postReads, cands: options.length, cells: new Set(cells).size }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease, roots: freeRoots })

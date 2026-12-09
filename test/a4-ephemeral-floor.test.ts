@@ -35,11 +35,18 @@ describe("A4 Ephemeral Floor multi-step execution & A2 psi scoring", () => {
     }
   })
 
-  test("[MUST-FAIL] applicable offers multi-step request.calls as run/ephemeral, halts at step 2 fail, reopens on served detector, fails closed when vocab null/undeclared, preserves CALL too_big, and scores psi*g cleanly for V1", async () => {
+  test("[MUST-FAIL] retires run/ephemeral (legacy request.calls not callable), executes RUN/<tpl> with mid-chain halt, preserves CALL too_big, and scores empirical psi*g cleanly for V1", async () => {
     forgetDeclaredInputs()
     const gap = { shape: "gap", role: "detector", writer: "det", id: "gap-1", seq: 1, gap_id: "g-floor", status: "open", repo: "walk-vessel", input_refs: [] }
-    const req = {
-      shape: "request", role: "described", writer: "ds", id: "req-1", seq: 2, input_refs: ["gap-1"],
+    const legacyCallsReq = {
+      shape: "request", role: "described", writer: "ds", id: "req-legacy", seq: 2, input_refs: ["gap-1"],
+      calls: [
+        { shape: "fs_edit", pointer: { path: "/walk-trees/walk-1/src/a.ts", old_string: "a", new_string: "b" } },
+      ],
+    }
+    const tpl = {
+      shape: "activity_template", role: "walk", writer: "walk-test", id: "tpl-floor", seq: 2,
+      sig: { in: ["gap"], out: ["gitDiff"] },
       calls: [
         { shape: "fs_edit", pointer: { path: "/walk-trees/walk-1/src/a.ts", old_string: "a", new_string: "b" } },
         { shape: "fs_edit", pointer: { path: "/walk-trees/walk-1/src/a.test.ts", old_string: "x", new_string: "y" } },
@@ -88,59 +95,52 @@ describe("A4 Ephemeral Floor multi-step execution & A2 psi scoring", () => {
     }) as typeof fetch
 
     try {
-      // Guard: when declaredInputs() === null (shapeInputs 503), even {{ }} calls fail closed.
+      // Legacy request.calls without pointer is NEVER offered as run/ephemeral.
+      await shapeAnswers()
+      const legacyCands = await applicable([gap, legacyCallsReq, ch], [], Date.now(), { root: gap.id })
+      expect(legacyCands.find((c) => c.id === "run/ephemeral")).toBeUndefined()
+
+      // Guard: when declaredInputs() === null (shapeInputs 503), RUN/<tpl> fails closed.
       inputs503 = true
       await shapeAnswers()
       const skipped503: Skipped[] = []
-      const cands503 = await applicable([gap, req, ch], skipped503, Date.now(), { root: gap.id })
-      expect(cands503.find((c) => c.id === "run/ephemeral")).toBeUndefined()
-      expect(skipped503.some((s) => s.id === req.id && s.unserved.some((u) => u.includes("could not be read")))).toBe(true)
+      const cands503 = await applicable([gap, tpl, ch], skipped503, Date.now(), { root: gap.id })
+      expect(cands503.find((c) => c.id === "run/tpl-floor")).toBeUndefined()
+      expect(skipped503.some((s) => s.id === tpl.id && s.unserved.some((u) => u.includes("could not be read")))).toBe(true)
 
-      // Guard: activity_template nested inside ephemeral calls fails closed.
+      // Earned RUN/<tpl> offer.
       inputs503 = false
       forgetDeclaredInputs()
       await shapeAnswers()
-      const badTplReq = { shape: "request", role: "described", writer: "ds", id: "req-tpl", seq: 2, input_refs: ["gap-1"], calls: [{ shape: "activity_template", pointer: {} }] }
-      expect((await applicable([gap, badTplReq, ch], [], Date.now(), { root: gap.id })).find((c) => c.id === "run/ephemeral")).toBeUndefined()
-
-      // Happy multi-step ephemeral offer with id === "run/ephemeral".
-      const cands = await applicable([gap, req, ch], [], Date.now(), { root: gap.id })
-      const eph = cands.find((c) => c.id === "run/ephemeral")
-      expect(eph).toBeDefined()
-      expect(eph!.kind).toBe("run")
-      expect(eph!.calls.length).toBe(4)
+      const cands = await applicable([gap, tpl, ch], [], Date.now(), { root: gap.id })
+      const runCand = cands.find((c) => c.id === "run/tpl-floor")
+      expect(runCand).toBeDefined()
+      expect(runCand!.kind).toBe("run")
+      expect(runCand!.calls.length).toBe(4)
 
       // Mid-chain halt at step 2.
-      const selA = { shape: "selection", id: "sel-a", seq: 4, from: req.id, a: "run/ephemeral", input_refs: [gap.id] }
-      await execute(eph!, selA, [gap.id, req.id])
+      const selA = { shape: "selection", id: "sel-a", seq: 4, a: "run/tpl-floor", input_refs: [gap.id] }
+      await execute(runCand!, selA, [gap.id])
       expect(called).toEqual([
         "fs_edit:/walk-trees/walk-1/src/a.ts",
         "fs_edit:/walk-trees/walk-1/src/a.test.ts",
       ])
       expect(writes.some((r) => r.shape === "failure" && r.selection_ref === selA.id)).toBe(true)
 
-      // Unserved failure + served detector reopens an identical request cleanly via settled(asKey) + servedDetector.
-      const selU = { shape: "selection", role: "walk", id: "sel-u", seq: 40, a: "run/ephemeral", from: req.id, input_refs: [gap.id] }
-      const fUnserved = { shape: "failure", role: "walk", id: "f-u", seq: 41, selection_ref: selU.id, status: 503, unserved: "git_commit", body: "unserved", input_refs: [selU.id] }
-      const req2 = { ...req, id: "req-2", seq: 43 }
-      expect((await applicable([gap, req, ch, selU, fUnserved, req2], [], Date.now(), { root: gap.id })).find((c) => c.id === "run/ephemeral")).toBeUndefined()
-      const detServed = { shape: "observation", role: "detector", id: "det-s", seq: 42, served: "git_commit", input_refs: [] }
-      expect((await applicable([gap, req, ch, selU, fUnserved, detServed, req2], [], Date.now(), { root: gap.id })).find((c) => c.id === "run/ephemeral")).toBeDefined()
-
-      // Full 4-step success marks req-1 answered and stops re-offering.
+      // Full 4-step success marks tpl-floor done on this root and stops re-offering.
       failStep2 = false
       called.length = 0
-      const selB = { shape: "selection", id: "sel-b", seq: 5, from: req.id, a: "run/ephemeral", input_refs: [gap.id] }
-      await execute(eph!, selB, [gap.id, req.id])
+      const selB = { shape: "selection", id: "sel-b", seq: 5, a: "run/tpl-floor", input_refs: [gap.id] }
+      await execute(runCand!, selB, [gap.id])
       expect(called).toEqual([
         "fs_edit:/walk-trees/walk-1/src/a.ts",
         "fs_edit:/walk-trees/walk-1/src/a.test.ts",
         "git_commit:/walk-trees/walk-1",
         "git_diff:/walk-trees/walk-1",
       ])
-      const poolAfter: Row[] = [gap, req, ch, selB, ...writes.filter((r) => r.selection_ref === selB.id)]
+      const poolAfter: Row[] = [gap, tpl, ch, selB, ...writes.filter((r) => r.selection_ref === selB.id)]
       const candsAfter = await applicable(poolAfter, [], Date.now(), { root: gap.id })
-      expect(candsAfter.find((c) => c.id === "run/ephemeral")).toBeUndefined()
+      expect(candsAfter.find((c) => c.id === "run/tpl-floor")).toBeUndefined()
 
       // Guard: regular CALL request ending in kind:"too_big" after HOP ENDED keeps q1 answered with 0 duplicate skips.
       const q1 = { shape: "request", role: "described", id: "q1", seq: 60, pointer: { type: "fs_read", path: "/walk-trees/walk-1/huge.txt" }, input_refs: [gap.id] }
@@ -152,10 +152,13 @@ describe("A4 Ephemeral Floor multi-step execution & A2 psi scoring", () => {
       await applicable([gap, q1, ch, selTb, hsTb, heTb, tbFail], skippedTb, Date.now(), { root: gap.id })
       expect(skippedTb.filter((s) => s.id === "q1")).toEqual([])
 
-      // Psi dot-product boosts choice without altering raw (alpha, beta) stored in selection.posts for V1.
+      // Empirical psi overrides declared out once observed; falls back to out only when psi is empty.
       expect(goalVectorOf(gap)).toEqual({ gapObservation: 1 })
-      const opt1 = { cand: eph!, pool: [gap, req], context: ["request"], cell: "c1", skipped: [], root: gap.id }
-      const opt2 = { cand: { ...eph!, id: "run/other" }, pool: [gap, req], context: ["request"], cell: "c2", skipped: [], root: gap.id }
+      const opt1 = { cand: runCand!, pool: [gap, tpl], context: ["gap"], cell: "c1", skipped: [], root: gap.id, out: ["gapObservation"] }
+      const opt2 = { cand: { ...runCand!, id: "run/other" }, pool: [gap, tpl], context: ["gap"], cell: "c2", skipped: [], root: gap.id, out: ["gapObservation"] }
+      const boostEmp = boostsOf([opt1, opt2], [{ alpha: 2, beta: 2, psi: { gapObservation: 0.2 } }, { alpha: 2, beta: 2 }], [{ root: gap }])
+      expect(boostEmp?.[0]).toBeCloseTo(1.2, 5)
+      expect(boostEmp?.[1]).toBeCloseTo(2.0, 5)
       const post: { at_seq: number; posts: Post[] } = {
         at_seq: 10,
         posts: [

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 type Schema = Record<string, unknown>
-const KNOWN = new Set(["type", "required", "properties", "additionalProperties", "items", "enum", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "description", "title", "examples", "default"])
 const FORWARDING = new Set(["type", "vessel_id", "target_vessel_id"]), RUN = /[A-Za-z0-9+/=_-]{16,}/g, UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 const typeOf = (v: unknown): string => v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v
 const keyLike = (j: string): boolean => UUID.test(j) || (j.match(RUN) ?? []).some((r) => (/[A-Z]/.test(r) && /[a-z0-9]/.test(r)) || r.split(/[-_./:+=]/).some((p) => p.length >= 20 && /[a-z]/.test(p) && /[0-9]/.test(p)))
@@ -10,8 +9,7 @@ const fits = (want: unknown, v: unknown): boolean => { const t = typeOf(v); retu
 
 export const problem = (schema: unknown, value: unknown, at = ""): string | undefined => {
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return `${at || "the pointer"}: its declared inputs are not a schema`
-  const s = schema as Schema, unknown = Object.keys(s).filter((k) => !KNOWN.has(k)), where = at || "the pointer"
-  if (unknown.length > 0) return `${where}: its declaration uses ${unknown.join(", ")}, which this check cannot judge`
+  const s = schema as Schema, where = at || "the pointer"
   if (s.type !== undefined && !fits(s.type, value)) return `${where} is ${typeOf(value)}, not ${[s.type].flat().join(" or ")}`
   if (s.const !== undefined && JSON.stringify(s.const) !== JSON.stringify(value)) return `${where} is ${shown(value)}, not ${shown(s.const)}`
   if (Array.isArray(s.enum) && !s.enum.some((e) => JSON.stringify(e) === JSON.stringify(value))) return `${where} is ${shown(value)}, not one of ${shown(s.enum)}`

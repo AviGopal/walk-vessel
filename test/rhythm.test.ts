@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 describe("the owner's rhythm", () => {
-  const served = new Set(["walk_failure_detect", "git_status", "retrospective", "answer"])
+  const served = new Set(["walk_failure_detect", "git_status", "retrospective", "answer", "target_watch"])
   const realFetch = globalThis.fetch
   let applicable: (pool: any[], skipped?: any[], now?: number, note?: any) => Promise<Array<{ id: string }>>
   let choices: (shared: any[], roots: any[], now?: number, answers?: any, arm?: any, head?: number) => Promise<Array<{ cand: { id: string } }>>
@@ -206,6 +206,41 @@ describe("the owner's rhythm", () => {
       expect(got).not.toContain("produce/answer/ch")
       expect(held.moving.has("arm1")).toBe(true)
       expect(held.still.map((h) => h.root)).not.toContain("arm1")
+    })
+  })
+
+  describe("wall-clock every_ms on idle rhythms", () => {
+    const T0 = Date.parse("2026-12-09T06:00:00.000Z")
+    const iso = (ms: number) => new Date(ms).toISOString()
+
+    test("[MUST-FAIL] leaf rhythm with every_ms caps idle wait-for.until before due, fires at every_ms with 0 new rows, advances after selection, and never spins when unserved", async () => {
+      const leaf = { shape: "rhythm", id: "rh-tw", seq: 3, role: "owner", target: "target_watch", every_rows: 40, every_ms: 60_000, weight: 8, t: iso(T0) }
+      const armRoot = { root: arm, rows: [arm], awaits: false }
+
+      // Before every_ms (10s elapsed, 0 new rows): not offered; wait-for.until capped to T0 + 60_000
+      const before = await (choices as any)([leaf], [armRoot], T0 + 10_000, {}, arm, 5)
+      expect(before.length).toBe(1)
+      expect(before[0]!.cand.kind).toBe("wait-for")
+      expect(before[0]!.cand.pointer.until).toBe(T0 + 60_000)
+
+      // At T0 + 60_000 (0 new rows): call/target_watch IS offered with rhythm: true
+      const atDue = await (choices as any)([leaf], [armRoot], T0 + 60_000, {}, arm, 5)
+      expect(atDue.map((o: any) => o.cand.id)).toContain("call/target_watch")
+      expect(atDue.find((o: any) => o.cand.id === "call/target_watch")?.cand.rhythm).toBe(true)
+
+      // After selection at T0 + 60_000: not due at +70s; wait-for.until advances to T0 + 120_000
+      const ranSel = { shape: "selection", id: "s-tw-1", seq: 6, role: "walk", root: "arm1", a: "call/target_watch", t: iso(T0 + 60_000) }
+      const after = await (choices as any)([leaf], [{ root: arm, rows: [arm, ranSel], awaits: false }], T0 + 70_000, {}, arm, 6)
+      expect(after.length).toBe(1)
+      expect(after[0]!.cand.kind).toBe("wait-for")
+      expect(after[0]!.cand.pointer.until).toBe(T0 + 120_000)
+
+      // Unserved target past dueAt must NOT cap until <= now (no 0ms spin loop)
+      const unservedLeaf = { shape: "rhythm", id: "rh-off", seq: 4, role: "owner", target: "offline_sensor", every_ms: 60_000, t: iso(T0) }
+      const offline = await (choices as any)([unservedLeaf], [armRoot], T0 + 90_000, {}, arm, 5)
+      expect(offline.length).toBe(1)
+      expect(offline[0]!.cand.kind).toBe("wait-for")
+      expect(offline[0]!.cand.pointer.until).toBeUndefined()
     })
   })
 })

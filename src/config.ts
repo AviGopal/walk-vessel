@@ -10,5 +10,5 @@ export const SHAPE = {
   ARM: "arm", REQUEST: "request", DUE: "due", OUTCOME: "outcome", ACTIVITY_TEMPLATE: "activity_template", CHANNEL: "channel", SHAPE_SCHEMA: "shape_schema",
   REQUIRES: "requires", WALK_HEARTBEAT: "walk_heartbeat", PRODUCE: "produce", CALL: "call", RUN: "run", WAIT_FOR: "wait-for",
   WALK: "walk", PERSON: "person", OWNER: "owner", DETECTOR: "detector", DESCRIBED: "described", INFRA_WINDOW: "infra_window", RHYTHM: "rhythm",
-  STALL_RULE: "stall_rule", STALL: "stall", STABILITY: "stability",
+  STALL_RULE: "stall_rule", STALL: "stall", STABILITY: "stability", INTERPOLATE: "interpolate",
 } as const

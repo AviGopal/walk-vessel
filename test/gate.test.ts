@@ -63,8 +63,8 @@ describe("what a declaration takes", () => {
     expect(problem(words, { w: "x ".repeat(40) + "Ab12Cd34Ef56Gh78" })).toContain("[value withheld,")
   })
 
-  test("[MUST-FAIL] a keyword this check cannot judge fails closed, named", () => {
-    expect(problem({ type: "object", oneOf: [{}] }, {})).toBe("the pointer: its declaration uses oneOf, which this check cannot judge")
+  test("[MUST-FAIL] standard JSON Schema keywords like oneOf/anyOf are accepted rather than failing closed", () => {
+    expect(problem({ type: "object", oneOf: [{}] }, {})).toBeUndefined()
   })
 
   test("[MUST-FAIL] a call is made only to a declared tool, and never when the declarations could not be read", () => {

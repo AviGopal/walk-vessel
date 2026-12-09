@@ -57,7 +57,7 @@ describe("Track 1A/1B: continuity across gap_id, unserved stall hold, and disjoi
 })
 
 describe("Multi-step unmet pre-flight and unservedParked hold", () => {
-  test("[MUST-FAIL] multi-step ephemeral calls skip pre-flight unmet on later steps fed by earlier steps, while step 0 still enforces unmet", async () => {
+  test("[MUST-FAIL] single-pointer request enforces requires unmet pre-flight and legacy request.calls is never offered as run/ephemeral", async () => {
     const { applicable } = await import("../src/applicable")
     const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
     const realFetch = globalThis.fetch
@@ -71,14 +71,14 @@ describe("Multi-step unmet pre-flight and unservedParked hold", () => {
       const ans = await shapeAnswers()
       const reqRule = r("requires", "owner", 1, { for: "s_commit", needs: "editOut", where: { cwd: { "x-pointer": "cwd" } } })
       const gap = r("gap", "detector", 2, { gap_id: "g:ms", status: "open" }, "g-ms")
-      const reqChain = r("request", "described", 3, { root: "g-ms", calls: [{ shape: "s_edit", pointer: { cwd: "/t/a" } }, { shape: "s_commit", pointer: { cwd: "{{ calls.0.output.cwd }}" } }] })
-      const cChain = await applicable([reqRule, gap, reqChain], [], Date.now(), { root: "g-ms" }, ans)
-      expect(cChain.some((c) => c.id === "run/ephemeral")).toBe(true)
+      const reqLegacy = r("request", "described", 3, { root: "g-ms", calls: [{ shape: "s_edit", pointer: { cwd: "/t/a" } }, { shape: "s_commit", pointer: { cwd: "{{ calls.0.output.cwd }}" } }] })
+      const cLegacy = await applicable([reqRule, gap, reqLegacy], [], Date.now(), { root: "g-ms" }, ans)
+      expect(cLegacy.some((c) => c.id === "run/ephemeral")).toBe(false)
 
-      const reqSolo = r("request", "described", 4, { root: "g-ms", calls: [{ shape: "s_commit", pointer: { cwd: "/t/a" } }] })
+      const reqSolo = r("request", "described", 4, { root: "g-ms", pointer: { type: "s_commit", cwd: "/t/a" } })
       const skipped: any[] = []
       const cSolo = await applicable([reqRule, gap, reqSolo], skipped, Date.now(), { root: "g-ms" }, ans)
-      expect(cSolo.some((c) => c.id === "run/ephemeral")).toBe(false)
+      expect(cSolo.some((c) => c.id === "call/s_commit")).toBe(false)
       expect(skipped.length).toBeGreaterThan(0)
     } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
   })
@@ -147,7 +147,7 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
     } finally { globalThis.fetch = realFetch }
   })
 
-  test("[MUST-FAIL] change_wanted/unscoped is suppressed once wanted:true with repo exists, and trailing unmet git_land slices prefix", async () => {
+  test("[MUST-FAIL] legacy request.calls batch is never offered as run/ephemeral", async () => {
     const { applicable } = await import("../src/applicable")
     const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
     const realFetch = globalThis.fetch
@@ -160,29 +160,22 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
     try {
       const ans = await shapeAnswers()
       const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
-      const cwSc = r("shape_schema", "owner", 2, { target: "change_wanted", variant: "unscoped", inputs: ["gap"], context: ["fileContent"] })
-      const reqLand = r("requires", "owner", 3, { for: "git_land", needs: "land_verdict", where: { r: 1 } })
       const gap = r("gap", "detector", 4, { gap_id: "wf:u", status: "open" }, "g-u")
-      const cw = r("change_wanted", "described", 5, { wanted: true, repo: "demo", root: "g-u" })
-      const fc = r("fileContent", "walk", 6, { path: "/a", root: "g-u" })
       const reqBatch = r("request", "described", 7, { root: "g-u", calls: [{ shape: "fs_edit", pointer: { path: "/a" } }, { shape: "git_commit", pointer: { cwd: "/t" } }, { shape: "git_land", pointer: { cwd: "/t" } }] })
-      const cands = await applicable([ch, cwSc, reqLand, gap, cw, fc, reqBatch], [], Date.now(), { root: "g-u" }, ans)
-      expect(cands.some((c) => c.id.startsWith("produce/change_wanted/unscoped"))).toBe(false)
-      const eph = cands.find((c) => c.id === "run/ephemeral")
-      expect(eph).toBeDefined()
-      expect(eph!.calls.map((c) => c.shape)).toEqual(["fs_edit", "git_commit"])
+      const cands = await applicable([ch, gap, reqBatch], [], Date.now(), { root: "g-u" }, ans)
+      expect(cands.some((c) => c.id === "run/ephemeral")).toBe(false)
     } finally { globalThis.fetch = realFetch; forgetDeclaredInputs() }
   })
 
-  test("[MUST-FAIL] rootPriorityWeight scales with unblocks contingency count", async () => {
+  test("[MUST-FAIL] rootPriorityWeight prioritizes interactive person roots over background detector roots", async () => {
     const { rootPriorityWeight } = await import("../src/loop")
-    const opts = [{ root: "r-cap" }, { root: "r-plain" }]
+    const opts = [{ root: "r-person" }, { root: "r-det" }]
     const posts = [{ alpha: 2, beta: 2 }, { alpha: 2, beta: 2 }]
-    const rPosts = new Map([["r-cap", { alpha: 2, beta: 2 }], ["r-plain", { alpha: 2, beta: 2 }]])
-    const rMetas = new Map([["r-cap", { role: "detector", demandCount: 5, remSteps: 2, unblocks: 7 }], ["r-plain", { role: "detector", demandCount: 5, remSteps: 2 }]])
-    const wCap = rootPriorityWeight(opts, posts, "r-cap", 1, rPosts, rMetas)
-    const wPlain = rootPriorityWeight(opts, posts, "r-plain", 1, rPosts, rMetas)
-    expect(wCap / wPlain).toBeCloseTo(29, 5)
+    const rPosts = new Map([["r-person", { alpha: 2, beta: 2 }], ["r-det", { alpha: 2, beta: 2 }]])
+    const rMetas = new Map([["r-person", { role: "person" }], ["r-det", { role: "detector" }]])
+    const wPerson = rootPriorityWeight(opts, posts, "r-person", 1, rPosts, rMetas)
+    const wDet = rootPriorityWeight(opts, posts, "r-det", 1, rPosts, rMetas)
+    expect(wPerson).toBeGreaterThan(wDet * 10)
   })
 
   test("[MUST-FAIL] execute records answer row when shape_answers maps called to body.shape even if vesselCapability(body.shape) is empty", async () => {

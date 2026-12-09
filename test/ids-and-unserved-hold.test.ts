@@ -6,23 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { draw } from "../src/draw"
 import type { Skipped } from "../src/applicable"
 
-describe("Wave 9B — Information-Directed Sampling (IDS) in draw()", () => {
-  test("[MUST-FAIL] prefers informative uncertain Beta(1, 1) over exhausted Beta(50, 50) against a strong Beta(8, 6) benchmark", () => {
-    // Under naive Thompson sampling, Beta(50, 50) (mean 0.50, variance ~0.0025 -> ~0 IG!) and Beta(1, 1) both get
-    // occasionally picked when Beta(8, 6) fluctuates low. Under IDS, Beta(1, 1) has ~0.50 mean vs ~0.57 AND huge IG,
-    // while Beta(50, 50) has tiny IG (~0.004) and large delta^2/IG -> IDS NEVER prefers exhausted Beta(50, 50) over Beta(1, 1).
-    const posts = [
-      { alpha: 50, beta: 50 }, // index 0: known mediocre (zero learning value)
-      { alpha: 8, beta: 6 },   // index 1: leading uncertain arm
-      { alpha: 1, beta: 1 },   // index 2: uninformative prior (high IG)
-    ]
-    const counts = [0, 0, 0]
-    for (let s = 1; s <= 100; s++) counts[draw(s, posts)]++
-    expect(counts[0]).toBe(0)
-    expect(counts[1] + counts[2]).toBe(100)
-    expect(counts[2]).toBeGreaterThan(0)
-  })
-
+describe("SPEC-V3 §3.5 — 1-sample Thompson draw()", () => {
   test("[MUST-FAIL] exploits an overwhelmingly dominant arm and explores tied priors across seeds", () => {
     // Unanimous winner Beta(45, 5) vs Beta(2, 20)
     for (let s = 1; s <= 25; s++) {

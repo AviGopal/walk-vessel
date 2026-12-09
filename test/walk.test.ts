@@ -1611,7 +1611,7 @@ describe("a learned template's calls", () => {
     // and git_status, answering a stored row (seq, writer), wrote nothing: rows holds only the one gitDiff
   })
 
-  test("[MUST-FAIL] a huge answer is kept cut in its hop and is not recorded as a row", async () => {
+  test("[MUST-FAIL] a huge answer (> 96 KB) is recorded as a bounded head+tail impulse row with pointer_ref rather than dropped into too_big", async () => {
     sent.length = 0
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
@@ -1622,19 +1622,22 @@ describe("a learned template's calls", () => {
     }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t4", kind: "run", pointer: {}, t: "", calls: [{ shape: "git_status", pointer: {} }] },
-      { shape: "selection", id: "sel-big", seq: 13, pool_refs: ["w1"] })
+      { shape: "selection", id: "sel-big", seq: 13, root: "w1", pool_refs: ["w1"] })
     const rows = sent.filter((p) => p.type === "record_write").map((p) => p.row)
     const ended = rows.find((r) => r.shape === "hop" && r.phase === "ended")
     expect(ended.output.cut).toBe(true)
     expect(JSON.stringify(ended).length).toBeLessThan(20_000)
-    expect(rows.some((r) => r.shape === "gitStatus")).toBe(false)
-    const skipped = rows.find((r) => r.shape === "failure" && r.kind === "too_big")
-    expect(skipped?.unrecorded).toBe("gitStatus")
-    expect(skipped?.bytes).toBeGreaterThan(96 * 1024)
-    expect(skipped?.selection_ref).toBe("sel-big")
+    const boundedAns = rows.find((r) => r.shape === "gitStatus")
+    expect(boundedAns?.truncated).toBe(true)
+    expect(boundedAns?.bytes).toBeGreaterThan(96 * 1024)
+    expect(typeof boundedAns?.head).toBe("string")
+    expect(typeof boundedAns?.tail).toBe("string")
+    expect(typeof boundedAns?.pointer_ref).toBe("string")
+    expect(boundedAns?.selection_ref).toBe("sel-big")
+    expect(rows.some((r) => r.shape === "failure" && r.kind === "too_big")).toBe(false)
   })
 
-  test("[MUST-FAIL] a too-big answer's failure row says to the producer what follows: the same call cannot meet what requires its shape, read it in parts", async () => {
+  test("[MUST-FAIL] a bounded > 96 KB fileContent row preserves path and pointer_ref without emitting a too_big failure", async () => {
     sent.length = 0
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
@@ -1645,34 +1648,14 @@ describe("a learned template's calls", () => {
     }) as unknown as typeof fetch
     const { execute } = await import("../src/calls")
     await execute({ id: "run/t5", kind: "run", pointer: {}, t: "", calls: [{ shape: "fs_read", pointer: { path: "src/big.ts" } }] },
-      { shape: "selection", id: "sel-big2", seq: 14, pool_refs: ["w1"], from: "q1" })
+      { shape: "selection", id: "sel-big2", seq: 14, root: "w1", pool_refs: ["w1"], from: "q1" })
     const rows = sent.filter((p) => p.type === "record_write").map((p) => p.row)
-    const skipped = rows.find((r) => r.shape === "failure" && r.kind === "too_big")
-    const body = String(skipped?.body)
-    expect(body).toContain(`fileContent of ${skipped?.bytes} bytes`)
-    expect(body).toContain(`(${96 * 1024})`)
-    expect(body).toContain("what requires a fileContent row cannot be met from this call")
-    expect(body).toContain("in parts")
-
-    // ...and the request's producer is shown it: the row execute wrote, in the pool, offers the request's producer again
-    // (a schema whose context reads failures), once; a producer that saw it is not offered again over it
-    const { applicable } = await import("../src/applicable")
-    const pool = [
-      { shape: "gap", id: "g1", seq: 1, role: "detector", gap_id: "x", status: "open" },
-      { shape: "channel", id: "ch1", seq: 2, calls: [] },
-      { shape: "shape_schema", id: "s1", seq: 3, target: "answer", inputs: ["gap"], context: ["failure"] },
-      { shape: "answer", id: "v1", seq: 4, role: "described", r: 0, input_refs: ["g1"] },
-    ]
-    const tb = { ...skipped, id: "tb1", seq: 5, role: "walk" }
-    const offered = async (rs: any[]) => (await applicable(rs)).some((c) => c.id === "produce/answer/ch1")
-    expect(await offered(pool)).toBe(false)
-    expect(await offered([...pool, tb])).toBe(true)
-    const saw = [...pool, tb, { shape: "answer", id: "v2", seq: 6, role: "described", r: 0, input_refs: ["g1", "tb1"] }]
-    expect(await offered(saw)).toBe(false)
-    // told once per reason: the same read again, too big the same way, is not news; one too big another way is
-    expect(await offered([...saw, { ...tb, id: "tb2", seq: 7 }])).toBe(false)
-    const other = String(skipped?.unserved?.[0]).replace(`of ${skipped?.bytes} bytes`, `of ${Number(skipped?.bytes) + 1} bytes`)
-    expect(await offered([...saw, { ...tb, id: "tb3", seq: 7, bytes: Number(skipped?.bytes) + 1, body: other, unserved: [other] }])).toBe(true)
+    const fc = rows.find((r) => r.shape === "fileContent")
+    expect(fc?.truncated).toBe(true)
+    expect(fc?.path).toBe("src/big.ts")
+    expect(fc?.bytes).toBeGreaterThan(96 * 1024)
+    expect(typeof fc?.pointer_ref).toBe("string")
+    expect(rows.some((r) => r.shape === "failure" && r.kind === "too_big")).toBe(false)
   })
 
   test("[GUARD] a too-big answer to a call no request made (a template's run) names no request and is not shown as a reason", async () => {

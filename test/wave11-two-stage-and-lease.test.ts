@@ -156,22 +156,15 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     expect(postedWrites[0]?.input_refs).toEqual([sel.id])
   })
 
-  test("[MUST-FAIL] clean zero-LLM stop on gap roots after wanted: false, x-pointer requires gating, and frontier dedup on selectionRow", async () => {
+  test("[MUST-FAIL] x-pointer requires gating and frontier dedup on selectionRow", async () => {
     forgetDeclaredInputs()
     const answers = await shapeAnswers()
     const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
-    const reqGapSchema = row("shape_schema", "owner", { target: "request", variant: "gap", inputs: ["gap"], schema: { type: "object" } })
-    const cwSchema = row("shape_schema", "owner", { target: "change_wanted", variant: "unscoped", inputs: ["gap"], schema: { type: "object" } })
     const reqWorktreeGap = row("requires", "owner", { for: "git_worktree", needs: "gap", where: { status: "open", repo: { "x-pointer": "repo" } }, latest_by: "gap_id", group: "why" })
     const reqRecheckLand = row("requires", "owner", { for: "gap_recheck", needs: "gitLand", where: { call_id: { "x-pointer": "call_id" } }, latest_by: "call_id", group: "landed" })
     const gap = row("gap", "detector", { gap_id: "g-route", status: "open", repo: "demo" })
-    const cwFalse = row("change_wanted", "described", { wanted: false, root: gap.id, input_refs: [gap.id] })
 
-    // 1. wanted: false suppresses produce/request/gap
-    const cStopped = await applicable([ch, reqGapSchema, cwSchema, gap, cwFalse], [], Date.now(), { root: gap.id }, answers)
-    expect(cStopped.some((c) => c.id.startsWith("produce/request/gap/"))).toBe(false)
-
-    // 2. x-pointer resolves request pointer repo for git_worktree (matching repo offered, mismatch held)
+    // 1. x-pointer resolves request pointer repo for git_worktree (matching repo offered, mismatch held)
     const reqMatch = row("request", "described", { pointer: { type: "git_worktree", repo: "demo" }, root: gap.id })
     const reqWrong = row("request", "described", { pointer: { type: "git_worktree", repo: "other" }, root: gap.id })
     const cWtMatch = await applicable([ch, reqWorktreeGap, gap, reqMatch], [], Date.now(), { root: gap.id }, answers)
@@ -179,18 +172,17 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const cWtWrong = await applicable([ch, reqWorktreeGap, gap, reqWrong], [], Date.now(), { root: gap.id }, answers)
     expect(cWtWrong.some((c) => c.id === "call/git_worktree")).toBe(false)
 
-    // 3. gitLand frontier chains call/gap_recheck once, and selectionRow records frontier to prevent infinite re-offer
-    const cwTrue = row("change_wanted", "described", { wanted: true, repo: "demo", root: gap.id, input_refs: [gap.id] })
+    // 2. gitLand frontier chains call/gap_recheck once, and selectionRow records frontier to prevent infinite re-offer
     const landAns = row("gitLand", "walk", { call_id: "c-land-9", repo: "demo", head: "a".repeat(40), root: gap.id, input_refs: [gap.id] })
     const seen: Seen = { root: gap.id }
-    const cRecheck = await applicable([ch, reqGapSchema, cwSchema, reqRecheckLand, gap, cwTrue, landAns], [], Date.now(), seen, answers)
+    const cRecheck = await applicable([ch, reqRecheckLand, gap, landAns], [], Date.now(), seen, answers)
     const rc = cRecheck.find((c) => c.id === "call/gap_recheck")
     expect(rc).toBeDefined()
     expect(rc!.frontier).toEqual({ id: landAns.id, shape: "gitLand" })
     const selBuilt = selectionRow("treated", [{ cand: rc!, context: ["gap_id:g-route"], cell: "call/gap_recheck|gap", root: gap.id, pool: [], skipped: [] }], { at_seq: 10, posts: [{ alpha: 1, beta: 1 }] }, 7, 0, { episodes_ms: 1, episodes_reads: 1, choices_ms: 1, posterior_ms: 1, posterior_reads: 1, draw_ms: 1, cands: 1, cells: 1 })
     expect(selBuilt.frontier).toEqual({ id: landAns.id, shape: "gitLand" })
     const selRow = row("selection", "walk", { ...selBuilt, root: gap.id })
-    const cAfterSel = await applicable([ch, reqGapSchema, cwSchema, reqRecheckLand, gap, cwTrue, landAns, selRow], [], Date.now(), { root: gap.id }, answers)
+    const cAfterSel = await applicable([ch, reqRecheckLand, gap, landAns, selRow], [], Date.now(), { root: gap.id }, answers)
     expect(cAfterSel.some((c) => c.id === "call/gap_recheck")).toBe(false)
   })
 
@@ -218,49 +210,22 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     expect(share).toBeLessThan(0.65)
   })
 
-  test("[MUST-FAIL] rootPriorityWeight diversifies self_check when non-self_check roots exist and nextLeaseState drops on wanted: false", () => {
-    const movePosts = [{ alpha: 2, beta: 2 }, { alpha: 2, beta: 2 }]
-    const opts = [{ root: "r-sc" }, { root: "r-op" }]
-    const rPosts = new Map([["r-sc", { alpha: 2, beta: 2 }], ["r-op", { alpha: 2, beta: 2 }]])
-    const rMetas = new Map<string, RootMeta>([
-      ["r-sc", { role: "detector", category: "self_check", demandCount: 100, remSteps: 2 }],
-      ["r-op", { role: "detector", category: "walk_failure", demandCount: 10, remSteps: 2 }],
-    ])
-    const wSc = rootPriorityWeight(opts, movePosts, "r-sc", 1, rPosts, rMetas)
-    const wOp = rootPriorityWeight(opts, movePosts, "r-op", 1, rPosts, rMetas)
-    expect(wSc).toBeLessThan(wOp)
-
-    // wanted: false invalidates active RootLease immediately; normal open root preserves lease below ticksUsed < sliceHops*2.
+  test("[MUST-FAIL] nextLeaseState holds active lease below ticksUsed < sliceHops*2 without rhythm preemption and caps at sliceHops*2", () => {
     const rGap = row("gap", "detector", { gap_id: "g-lease", status: "open" })
-    const cwFalse = row("change_wanted", "described", { wanted: false, root: rGap.id })
     const lease: RootLease = { root: rGap.id, remaining: 5, ticksUsed: 3, seenPersonMaxSeq: 0 }
-    const sDropped = nextLeaseState(lease, [{ root: rGap, rows: [rGap, cwFalse] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
-    expect(sDropped.activeLease).toBeUndefined()
-
-    const sActive = nextLeaseState(lease, [{ root: rGap, rows: [rGap] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
+    const sActive = nextLeaseState(lease, [{ root: rGap, rows: [rGap] }], [
+      { cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id },
+      { cand: { id: "call/trace_compile", kind: "call", rhythm: true, pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "r", skipped: [], root: "arm-1" },
+    ], 8, Date.now())
     expect(sActive.activeLease).toBe(rGap.id)
 
     // Hard cap at ticksUsed >= sliceHops * 2 preempts even when remaining > 0
     const sCapped = nextLeaseState({ root: rGap.id, remaining: 5, ticksUsed: 16, seenPersonMaxSeq: 0 }, [{ root: rGap, rows: [rGap] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rGap.id }], 8, Date.now())
     expect(sCapped.activeLease).toBeUndefined()
 
-    // Non-active arm root in rootMetas must NOT falsely trigger hasNonSelfCheck=true for active self_check roots
-    const scMetas = new Map<string, RootMeta>([
-      ["r-sc", { role: "detector", category: "self_check", demandCount: 1, remSteps: 2 }],
-      ["arm-1", { role: "owner", demandCount: 0, remSteps: 2 }],
-    ])
-    const wScAlone = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), scMetas)
-    const wScNoArm = rootPriorityWeight([{ root: "r-sc" }], [{ alpha: 2, beta: 2 }], "r-sc", 1, new Map([["r-sc", { alpha: 2, beta: 2 }]]), new Map([["r-sc", { role: "detector", category: "self_check", demandCount: 1, remSteps: 2 }]]))
-    expect(wScAlone).toBe(wScNoArm)
     // Owner rhythm weight overrides default 8; goalVectorOf distinguishes operational repo-less gaps
     expect(rootPriorityWeight([{ root: "r-op", cand: { rhythm: true, weight: 3 } }], [{ alpha: 2, beta: 2 }], "r-op")).toBe(3)
     expect(goalVectorOf(row("gap", "detector", { gap_id: "maintenance:walk-trees:x", status: "open" }))).toEqual({ gapObservation: 1 })
-
-    // Operational gap with explicit goal_vector keeps lease and produce/request/gap even after change_wanted wanted: false, and skips change_wanted/unscoped
-    const rOpGap = row("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", goal_vector: { walkTreesReclaim: 1 } })
-    const cwOpFalse = row("change_wanted", "described", { wanted: false, root: rOpGap.id })
-    const opLease: RootLease = { root: rOpGap.id, remaining: 5, ticksUsed: 1, seenPersonMaxSeq: 0 }
-    expect(nextLeaseState(opLease, [{ root: rOpGap, rows: [rOpGap, cwOpFalse] }], [{ cand: { id: "x", kind: "call", pointer: {}, calls: [], t: "" }, pool: [], context: [], cell: "c", skipped: [], root: rOpGap.id }], 8, Date.now()).activeLease).toBe(rOpGap.id)
   })
 
   test("[MUST-FAIL] chained enforces co-input gates (gitDiff + land_verdict -> git_land) and calls.ts preserves declared call_id for gap_recheck", async () => {
@@ -313,16 +278,9 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const landWire = sent.find((p) => p.type === "git_land"), rcWire = sent.find((p) => p.type === "gap_recheck")
     expect(typeof landWire?.call_id).toBe("string")
     expect(rcWire?.call_id).toBe(landWire?.call_id)
-    // 5. Operational gap with goal_vector keeps produce/request/gap even after change_wanted wanted: false and skips change_wanted/unscoped
+    // 5. Declined request ({"none": ...}) after gitLand still offers deterministic SHAPE_CONSUMES call/gap_recheck once
     const ch = row("channel", "owner", { calls: [{ shape: "llm_completion", pointer: { type: "llm_completion", model: "m1" } }] })
     const reqGapSchema = row("shape_schema", "owner", { target: "request", variant: "gap", inputs: ["gap"] })
-    const cwUnscopedSchema = row("shape_schema", "owner", { target: "change_wanted", variant: "unscoped", inputs: ["gap"] })
-    const opGap = row("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", goal_vector: { walkTreesReclaim: 1 } })
-    const cwFalse = row("change_wanted", "described", { wanted: false, root: opGap.id, input_refs: [opGap.id] })
-    const opCands = await applicable([ch, reqGapSchema, cwUnscopedSchema, opGap, cwFalse], [], Date.now(), { root: opGap.id }, answers)
-    expect(opCands.some((c) => c.id.startsWith("produce/request/gap/"))).toBe(true)
-    expect(opCands.some((c) => c.id.startsWith("produce/change_wanted/"))).toBe(false)
-    // 6. Declined request ({"none": ...}) after gitLand still offers deterministic SHAPE_CONSUMES call/gap_recheck once
     const landAns = row("gitLand", "walk", { call_id: "land-declined-1", repo: "demo", head: "b".repeat(40), root: gap.id, input_refs: [gap.id] })
     const oldReq = row("request", "described", { pointer: { type: "git_land", cwd: "/walk-trees/demo-1" }, root: gap.id })
     const declinedReq = row("request", "described", { none: "done, git_land ended", root: gap.id })
@@ -345,12 +303,13 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const diffForTpl = row("gitDiff", "walk", { writer: "walk-test", call_id: "c-diff-7", cwd: "/walk-trees/demo-1", repo: "demo", tree: "t1", root: gap.id, input_refs: [gap.id] })
     const okVForTpl = row("land_verdict", "described", { r: 1, tree: "t1", root: gap.id, input_refs: [diffForTpl.id] })
     const postLandCands = await applicable([ch, reqGapSchema, gap, preLandEph, freshLand], [], Date.now(), { root: gap.id }, answers)
-    expect(postLandCands.map((c) => c.id)).toEqual(["call/gap_recheck"])
+    expect(postLandCands.some((c) => c.id === "call/gap_recheck")).toBe(true)
+    expect(postLandCands.some((c) => c.id === "run/ephemeral")).toBe(false)
     const postVerdictCands = await applicable([ch, reqGapSchema, lvSchema, tplLandRecheck, gap, preLandEph, diffForTpl, okVForTpl], [], Date.now(), { root: gap.id }, answers)
     expect(postVerdictCands.some((c) => c.id === "call/git_land")).toBe(true)
     expect(postVerdictCands.some((c) => c.id === `run/${tplLandRecheck.id}`)).toBe(true)
     expect(postVerdictCands.some((c) => c.id === "run/ephemeral")).toBe(false)
-    expect(postVerdictCands.some((c) => c.id.startsWith("produce/request/"))).toBe(false)
+    expect(postVerdictCands.some((c) => c.id.startsWith("produce/request/"))).toBe(true)
 
     // 8. choices() populates declared output shapes for boostsOf (even with empty psi) and nextLeaseState holds activeLease on remaining=0 when cand.frontier is pending
     const optsLand = await choices([ch, reqGapSchema, lvSchema, tplLandRecheck], [{ root: gap, rows: [gap, diffForTpl, okVForTpl] }], Date.now(), answers)
@@ -358,7 +317,7 @@ describe("Wave 11E: x-max-age-s, stability gating, wanted:false stop, gap_rechec
     const bLand = boostsOf(optsLand, optsLand.map(() => ({ alpha: 1, beta: 4 })), [{ root: gap }])!
     const bRecheck = boostsOf(optsRecheck, optsRecheck.map(() => ({ alpha: 1, beta: 4 })), [{ root: gap }])!
     expect(bLand[optsLand.findIndex((o) => o.cand.id === "call/git_land")]).toBeCloseTo(1.6, 5)
-    expect(bLand[optsLand.findIndex((o) => o.cand.id === `run/${tplLandRecheck.id}`)]).toBeCloseTo(2.6, 5)
+    expect(bLand[optsLand.findIndex((o) => o.cand.id === `run/${tplLandRecheck.id}`)]).toBeCloseTo(2.0, 5)
     expect(bRecheck[optsRecheck.findIndex((o) => o.cand.id === "call/gap_recheck")]).toBeCloseTo(2.0, 5)
     const expLease: RootLease = { root: gap.id, remaining: 0, ticksUsed: 8, seenPersonMaxSeq: 0 }
     expect(nextLeaseState(expLease, [{ root: gap, rows: [gap, freshLand] }], optsRecheck, 8, Date.now()).activeLease).toBe(gap.id)

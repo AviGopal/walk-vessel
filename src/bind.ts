@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import type { Row } from "./calls"
 
-export type Scope = { sig: { in: Array<Row | undefined> }; calls: Array<{ output: unknown; call_id: string }> }
+export type Scope = { sig: { in: Array<Row | undefined> }; calls: Array<{ output: unknown; call_id: string; row_id?: string }> }
 export type Source = { placeholder: string; from: string }
 export type Bound = { value: unknown; sources: Source[]; unbound: string[] }
 
@@ -16,7 +16,7 @@ const lookup = (scope: Scope, path: string): { found: boolean; value?: unknown; 
   if (head === undefined || !/^\d+$/.test(idx) || rest.length === 0) return { found: false }
   let cur: unknown = head
   for (const k of rest) { if (typeof cur !== "object" || cur === null || !Object.hasOwn(cur, k)) return { found: false }; cur = (cur as Record<string, unknown>)[k] }
-  return cur === undefined || cur === null ? { found: false } : { found: true, value: cur, from: isSig ? String((head as Row).id) : (head as { call_id: string }).call_id }
+  return cur === undefined || cur === null || cur === "" ? { found: false } : { found: true, value: cur, from: isSig ? String((head as Row).id) : String((head as { row_id?: string; call_id: string }).row_id ?? (head as { call_id: string }).call_id) }
 }
 
 export const placeholders = (v: unknown): string[] => typeof v === "string" ? [...v.matchAll(PLACEHOLDER)].map((m) => m[1].trim()).filter(isPath)
@@ -48,6 +48,30 @@ export const inputsOf = (pool: Row[], roots: string | string[], sigIn: string[],
   const rows = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(rows.map((r) => r.repo).filter((x) => typeof x === "string"))
   return repos.size <= 1 ? rows.at(-1) : repo === undefined ? undefined : rows.filter((r) => r.repo === repo).at(-1)
 })
+export const inputTuplesOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string): Array<Array<Row | undefined>> => {
+  if (sigIn.length === 0) return [[]]
+  const slots: Row[][] = []
+  for (const shape of sigIn) {
+    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
+    const raw = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(raw.map((r) => r.repo).filter((x) => typeof x === "string"))
+    const filtered = repos.size <= 1 ? raw : repo === undefined ? [] : raw.filter((r) => r.repo === repo)
+    if (filtered.length === 0) return []
+    slots.push(filtered.slice(-6))
+  }
+  let tuples: Array<Array<Row | undefined>> = [[]]
+  for (const slot of slots) {
+    const next: Array<Array<Row | undefined>> = []
+    for (const prefix of tuples) {
+      for (const r of slot) {
+        next.push([...prefix, r])
+        if (next.length >= 6) break
+      }
+      if (next.length >= 6) break
+    }
+    tuples = next
+  }
+  return tuples
+}
 export const repoOf = (calls: Array<{ pointer: Record<string, unknown> }>): string | undefined => {
   const named = new Set(calls.map((c) => c.pointer?.repo).filter((x): x is string => typeof x === "string" && !x.includes("{{")))
   return named.size === 1 ? [...named][0] : undefined

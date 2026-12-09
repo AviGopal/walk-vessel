@@ -9,7 +9,7 @@ export type Row = { shape: string; id: string; seq: number; [k: string]: unknown
 export type Inner = { shape: string; pointer: Record<string, unknown> }
 export type ChildTemplate = { calls: Inner[]; inputs?: Array<Row | undefined> }
 export type Consume = { shape: string; binds: Record<string, string> }
-export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number; vessel_id?: string; consumed_refs?: string[] }
+export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; targets?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number; vessel_id?: string; consumed_refs?: string[] }
 type Runner = (c: Cand, sel: Row, pool: string[]) => Promise<{ transientCalleeFailure?: boolean } | void>
 type Answer = { ok: boolean; status: number; body: unknown; text: string; infra?: true; unsent?: true }
 
@@ -74,29 +74,64 @@ export const servers = async (shape: string): Promise<Set<string> | null> => {
 }
 export const liveVessels = async (shape: string): Promise<string[]> => { const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vs = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels; return r.ok && Array.isArray(vs) ? [...new Set(vs.map((v) => typeof v?.vesselId === "string" ? v.vesselId : "").filter(Boolean))].sort() : [] }
 
-type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null }
+type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null; body: Record<string, unknown> }
 const sharedServer = (s: Served | undefined): boolean => Boolean(s?.mine && s.its && [...s.its].some((v) => s.mine!.has(v)))
-const answerServed = async (called: string, body: Record<string, unknown>): Promise<Served | undefined> => {
-  const shape = body.shape; if (typeof shape !== "string" || shape === called || "seq" in body || "writer" in body) return undefined
-  const [mine, rawIts] = await Promise.all([servers(called), servers(shape)]); return { shape, mine, its: lastAnswers[called] === shape ? mine : rawIts }
+const answerServed = async (called: string, rawBody: unknown): Promise<Served | undefined> => {
+  const decl = lastAnswers[called]
+  if (Array.isArray(rawBody)) {
+    if (!decl) return undefined
+    const mine = await servers(called)
+    return { shape: decl, mine, its: mine, body: { rows: rawBody, count: rawBody.length } }
+  }
+  if (typeof rawBody !== "object" || rawBody === null) return undefined
+  const body = rawBody as Record<string, unknown>
+  if ("seq" in body || "writer" in body) return undefined
+  if (typeof body.shape === "string" && body.shape !== called) {
+    if (decl && decl !== body.shape) {
+      const mine = await servers(called)
+      return { shape: decl, mine, its: mine, body: { ...body, queried_shape: body.shape } }
+    }
+    const [mine, rawIts] = await Promise.all([servers(called), servers(body.shape)])
+    return { shape: body.shape, mine, its: decl === body.shape ? mine : rawIts, body }
+  }
+  if (decl && decl !== called) {
+    const mine = await servers(called)
+    return { shape: decl, mine, its: mine, body }
+  }
+  return undefined
 }
-const recordFields = (sel: Row, shape: string, raw: Record<string, unknown>, callId: string) => {
+const recordFields = (sel: Row, shape: string, raw: Record<string, unknown>, callId: string, stepRefs?: string[]) => {
   const fields = Object.fromEntries(Object.entries(raw).filter(([k]) => !OWN_FIELDS.has(k)))
-  const baseRefs = typeof sel.root === "string" ? [sel.root] : [sel.pool_refs].flat().map(String)
-  const extraRefs = Array.isArray(sel.input_refs) ? sel.input_refs.map(String) : []
-  return { fields, row: { ...fields, shape, selection_ref: sel.id, call_id: callId, input_refs: [...new Set([...baseRefs, ...extraRefs])] } }
+  const baseRefs = stepRefs !== undefined ? stepRefs : [...(typeof sel.root === "string" ? [sel.root] : [sel.pool_refs].flat().map(String)), ...(Array.isArray(sel.input_refs) ? sel.input_refs.map(String) : [])]
+  return { fields, row: { ...fields, shape, selection_ref: sel.id, call_id: callId, input_refs: [...new Set(baseRefs)] } }
 }
-const recordAnswer = async (sel: Row, s: Served | undefined, body: Record<string, unknown>, callId: string): Promise<void> => {
-  if (!sharedServer(s)) return
-  const { fields, row } = recordFields(sel, s!.shape, body, callId), bytes = JSON.stringify(fields).length
-  if (bytes <= RECORDED_MAX) { await writeRow(row); return }
-  const msg = `${s!.shape} of ${bytes} bytes is over what a row holds (${RECORDED_MAX}), so it is not kept: what requires a ${s!.shape} row cannot be met from this call, and asking it again answers the same; read and change it in parts (a call answering a line range)`
-  await writeRow({ shape: SHAPE.FAILURE, kind: "too_big", call_id: callId, selection_ref: sel.id, unrecorded: s!.shape, bytes, body: msg, ...(typeof sel.from === "string" ? { request_ref: sel.from, unserved: [msg] } : {}), input_refs: [sel.id] })
+const recordAnswer = async (sel: Row, s: Served | undefined, callId: string, stepRefs?: string[]): Promise<Row | undefined> => {
+  if (!sharedServer(s)) return undefined
+  const { fields, row } = recordFields(sel, s!.shape, s!.body, callId, stepRefs), whole = JSON.stringify(fields), bytes = whole.length
+  if (bytes <= RECORDED_MAX) return await writeRow(row)
+  const boundedRow = {
+    shape: s!.shape, truncated: true, bytes, head: whole.slice(0, 32 * 1024), tail: whole.slice(-16 * 1024),
+    ...(typeof s!.body.path === "string" ? { path: s!.body.path } : {}),
+    pointer_ref: callId, selection_ref: sel.id, call_id: callId, input_refs: row.input_refs,
+  }
+  return await writeRow(boundedRow)
 }
-const recordRefreshed = async (sel: Row, called: string, body: Record<string, unknown>, callId: string): Promise<void> => {
-  const r = body.clone ?? body.refreshed; if (typeof r !== "object" || r === null || typeof (r as { shape?: unknown }).shape !== "string") return
-  const shape = String((r as { shape: string }).shape), [mine, its] = await Promise.all([servers(called), servers(shape)]).catch(() => [null, null])
-  if (sharedServer({ shape, mine, its })) await writeRow(recordFields(sel, shape, r as Record<string, unknown>, callId).row)
+const recordRefreshed = async (sel: Row, called: string, body: Record<string, unknown>, callId: string, stepRefs?: string[]): Promise<void> => {
+  const extras: Record<string, unknown>[] = []
+  const r = body.clone ?? body.refreshed
+  if (typeof r === "object" && r !== null && typeof (r as { shape?: unknown }).shape === "string") extras.push(r as Record<string, unknown>)
+  if (Array.isArray(body.impulses)) {
+    for (const item of body.impulses.slice(0, 8)) {
+      if (typeof item === "object" && item !== null && !Array.isArray(item) && typeof (item as { shape?: unknown }).shape === "string") extras.push(item as Record<string, unknown>)
+    }
+  }
+  if (extras.length === 0) return
+  const mine = await servers(called).catch(() => null)
+  for (const item of extras) {
+    const shape = String(item.shape)
+    const its = await servers(shape).catch(() => null)
+    if (sharedServer({ shape, mine, its, body: item })) await writeRow(recordFields(sel, shape, item, callId, stepRefs).row)
+  }
 }
 
 const bounded = (v: unknown, max: number): unknown => { const w = JSON.stringify(v ?? null); return w.length <= max ? v : { cut: true, bytes: w.length, start: w.slice(0, max) } }
@@ -111,14 +146,14 @@ export const stop = async (): Promise<void> => {
   await Promise.allSettled(open.map(([callId, sel]) => writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 0, body: "the walk was stopped before the call ended", input_refs: [sel.id] })))
 }
 
-const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, callId: string, args?: { args: unknown; bound: Source[] }): Promise<{ ok: boolean; body?: unknown; transientCalleeFailure?: boolean }> => {
-  const refs = [sel.id]
+const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, callId: string, args?: { args: unknown; bound: Source[] }, stepRefs?: string[], againstRefs?: string[]): Promise<{ ok: boolean; body?: unknown; answerRow?: Row; transientCalleeFailure?: boolean }> => {
+  const refs = [sel.id], failRefs = stepRefs && stepRefs.length > 0 ? [...new Set([sel.id, ...stepRefs])] : refs
   await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: STARTED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), input_refs: refs, ...(typeof pointer.vessel_id === "string" ? { vessel_id: pointer.vessel_id } : {}), ...(args ? { args: bounded(args.args, HOP_OUTPUT_MAX), bound: args.bound } : {}), ...(pointer.until !== undefined ? { until: pointer.until } : {}) })
   inFlight.set(callId, sel)
   try {
     const { writer: _w, role: _r, ...forwarded } = pointer
     const gate = (kind === SHAPE.CALL || kind === SHAPE.RUN) && forwarded.via_ref === undefined && declared !== undefined ? callProblem(declared, String(forwarded.type), lessTransport(forwarded, declaresCallId(String(forwarded.type)))) : undefined
-    if (gate !== undefined) { inFlight.delete(callId); await writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 422, body: gate, refused: "inputs", input_refs: refs }); return { ok: false } }
+    if (gate !== undefined) { inFlight.delete(callId); await writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 422, body: gate, refused: "inputs", input_refs: failRefs, ...(againstRefs && againstRefs.length > 0 ? { against_refs: againstRefs } : {}) }); return { ok: false } }
     const r = await resolve(forwarded).finally(() => inFlight.delete(callId))
     if (stopping) return { ok: false }
     const body = (typeof r.body === "object" && r.body !== null ? r.body : {}) as { error?: unknown; content?: { error?: unknown } }
@@ -130,9 +165,10 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
       const spend = Object.fromEntries([["model", str(sp.model)], ["fallback_from", str(sp.fallback_from)], ["prompt_bytes", typeof sp.prompt_bytes === "number" ? sp.prompt_bytes : undefined], ["output_tokens", typeof sp.output_tokens === "number" ? sp.output_tokens : undefined], ["stop_reason", str(sp.stop_reason)]].filter(([, v]) => v !== undefined))
       const gap = (kind === SHAPE.PRODUCE && Array.isArray(env.context_gap) ? env.context_gap : []).flatMap((g) => { const x = (g ?? {}) as { value?: unknown; seen_in?: unknown }; return str(x.value) && str(x.seen_in) ? [{ value: x.value as string, seen_in: x.seen_in as string }] : [] }).slice(0, 20)
       const resolved = (kind === SHAPE.PRODUCE && Array.isArray(env.seq_resolved) ? env.seq_resolved : []).flatMap((q) => { const x = (q ?? {}) as { at?: unknown; seq?: unknown; id?: unknown }; return str(x.at) && str(x.seq) && str(x.id) ? [{ at: x.at as string, seq: x.seq as string, id: x.id as string }] : [] }).slice(0, 20)
-      if (tool) await recordRefreshed(sel, String(pointer.type), answer, callId)
+      if (tool) await recordRefreshed(sel, String(pointer.type), answer, callId, stepRefs)
       await writeRow({
-        shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: r.status, body: r.ok ? JSON.stringify(r.body).slice(0, 1000) : r.text, input_refs: refs,
+        shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: r.status, body: r.ok ? JSON.stringify(r.body).slice(0, 1000) : r.text, input_refs: failRefs,
+        ...(againstRefs && againstRefs.length > 0 ? { against_refs: againstRefs } : {}),
         ...(tool && str(pointer.type) ? { call: str(pointer.type) } : {}), ...(tool && str(pointer.path) ? { path: str(pointer.path) } : {}),
         ...(named && named.length <= CLASS_MAX ? { class: named } : {}), ...(typeof env.refused === "string" ? { refused: env.refused } : {}),
         ...(answer.waits_for === "person" || inner.waits_for === "person" ? { waits_for: "person" } : {}), ...(unserved ? { unserved } : {}),
@@ -141,14 +177,14 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
       })
       return { ok: false, ...(r.status === 0 || r.status === 408 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504 || unserved !== undefined ? { transientCalleeFailure: true } : {}) }
     }
-    const served = kind === SHAPE.CALL || kind === SHAPE.RUN ? await answerServed(String(pointer.type), body as Record<string, unknown>).catch(() => undefined) : undefined
+    const served = kind === SHAPE.CALL || kind === SHAPE.RUN ? await answerServed(String(pointer.type), r.body).catch(() => undefined) : undefined
     await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind, selection_ref: sel.id, output: bounded(r.body, HOP_OUTPUT_MAX), input_refs: refs, ...(served?.mine && served.its && served.its.size === 0 ? { unrecorded: { shape: served.shape, why: "unserved" } } : {}) })
-    if (kind === SHAPE.CALL || kind === SHAPE.RUN) await recordRefreshed(sel, String(pointer.type), body as Record<string, unknown>, callId)
-    await recordAnswer(sel, served, body as Record<string, unknown>, callId)
-    return { ok: true, body: r.body }
+    if ((kind === SHAPE.CALL || kind === SHAPE.RUN) && typeof r.body === "object" && r.body !== null && !Array.isArray(r.body)) await recordRefreshed(sel, String(pointer.type), body as Record<string, unknown>, callId, stepRefs)
+    const answerRow = await recordAnswer(sel, served, callId, stepRefs)
+    return { ok: true, body: r.body, answerRow }
   } catch (e) {
     if (stopping) return { ok: false }
-    await writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 0, body: String(e), input_refs: refs })
+    await writeRow({ shape: SHAPE.FAILURE, call_id: callId, selection_ref: sel.id, status: 0, body: String(e), input_refs: failRefs, ...(againstRefs && againstRefs.length > 0 ? { against_refs: againstRefs } : {}) })
     return { ok: false, transientCalleeFailure: true }
   }
 }
@@ -169,16 +205,18 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
       scope.calls.push({ output: sub.output, call_id: callId }); lastOutput = sub.output
     } else {
       const keepCid = declaresCallId(inner.shape)
-      const res = await once(sel, SHAPE.RUN, { ...lessTransport(args, keepCid), ...(keepCid ? {} : { call_id: callId }), type: inner.shape, input_refs: pool, selection_ref: sel.id }, callId, { args, bound: b.sources })
+      const boundIds = [...new Set(b.sources.map((s) => s.from))]
+      const stepRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...boundIds])]
+      const res = await once(sel, SHAPE.RUN, { ...lessTransport(args, keepCid), ...(keepCid ? {} : { call_id: callId }), type: inner.shape, input_refs: args.via_ref !== undefined ? pool : stepRefs, selection_ref: sel.id }, callId, { args, bound: b.sources }, stepRefs, boundIds)
       if (!res.ok) return { ok: false, ...(res.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
-      scope.calls.push({ output: res.body, call_id: callId }); lastOutput = res.body
+      scope.calls.push({ output: res.body, call_id: callId, ...(res.answerRow ? { row_id: res.answerRow.id } : {}) }); lastOutput = res.body
     }
   }
   return { ok: true, output: lastOutput }
 }
 
 const RUNNERS = new Map<string, Runner>([
-  [SHAPE.CALL, async (c, sel) => { const keepCid = declaresCallId(String(c.pointer.type)), clean = lessTransport(c.pointer, keepCid), { type: _t, ...rawArgs } = clean, r = await once(sel, SHAPE.CALL, { ...clean, selection_ref: sel.id }, crypto.randomUUID(), Object.keys(rawArgs).length > 0 ? { args: rawArgs, bound: [] } : undefined); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
+  [SHAPE.CALL, async (c, sel) => { const keepCid = declaresCallId(String(c.pointer.type)), clean = lessTransport(c.pointer, keepCid), { type: _t, ...rawArgs } = clean, callRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...(c.consumed_refs ?? []), ...(typeof sel.from === "string" ? [sel.from] : [])])], r = await once(sel, SHAPE.CALL, { ...clean, selection_ref: sel.id }, crypto.randomUUID(), Object.keys(rawArgs).length > 0 ? { args: rawArgs, bound: [] } : undefined, callRefs, c.consumed_refs); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.PRODUCE, async (c, sel, pool) => { const id = crypto.randomUUID(), r = await once(sel, SHAPE.PRODUCE, { ...c.pointer, input_refs: pool, selection_ref: sel.id, call_id: id }, id); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.WAIT_FOR, async (c, sel) => { await once(sel, SHAPE.WAIT_FOR, { ...c.pointer, type: SHAPE.RECORD_WAIT, after_seq: sel.posts_seq, episode: VESSEL_ID }, crypto.randomUUID()) }],
   [SHAPE.RUN, async (c, sel, pool) => { const r = await execTemplate(c.calls, { sig: { in: c.inputs ?? [] }, calls: [] }, c.id.slice(SHAPE.RUN.length + 1), sel, pool, c.children, 0); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
