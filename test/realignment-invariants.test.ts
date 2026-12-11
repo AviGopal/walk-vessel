@@ -524,4 +524,34 @@ describe("realignment invariants in walk-vessel", () => {
     expect(cands.some((c) => c.id.startsWith("produce/interpolate/"))).toBe(false)
     expect(cands.map((c) => c.id)).toContain("produce/request/gap/ch1")
   })
+
+  test("[MUST-FAIL] unserved llm_completion quiesces produce/* to wait-for, 502 callee outage pauses stall clock, and local rhythms skip federated @peer vessels", async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") {
+        if (pointer.shape === "llm_completion") return Response.json({ content: { vessels: [] } })
+        if (pointer.shape === "surface_watch") return Response.json({ content: { vessels: [{ vesselId: "human-surface-vessel" }, { vesselId: "human-surface-vessel@syzygy-hub" }] } })
+        return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      }
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { applicable } = await import("../src/applicable")
+    const { stalls } = await import("../src/loop")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const reqSchema = { shape: "shape_schema", id: "ss-req", seq: 2, role: "owner", target: "request", inputs: ["world_changed"] }
+    const ask = { shape: "world_changed", id: "w-outage", seq: 3, role: "person", what: "check" }
+    const cands = await applicable([ch, reqSchema, ask], [], Date.now(), { root: ask.id, awaits: false })
+    expect(cands.map((c) => c.id)).toEqual(["wait-for"])
+
+    const arm = { shape: "arm", id: "arm-1", seq: 1, role: "owner", arm: "treated", as_of_seq: 1 }
+    const rhy = { shape: "rhythm", id: "rhy-sw", seq: 2, role: "owner", target: "surface_watch", every_rows: 1 }
+    const rhyCands = await applicable([arm, rhy], [], Date.now(), { root: arm.id, awaits: false, head: 100 })
+    expect(rhyCands.map((c) => c.id)).toContain("call/surface_watch")
+    expect(rhyCands.some((c) => c.id.includes("@syzygy-hub"))).toBe(false)
+
+    const stallRule = { shape: "stall_rule", id: "sr-1", seq: 1, role: "owner", after_rows: 50, ends_after: 2 }
+    const s1 = { shape: "selection", id: "sel-1", seq: 4, role: "walk", root: ask.id, a: "produce/request/ch1" }
+    const f502 = { shape: "failure", id: "f-502", seq: 5, role: "walk", root: ask.id, selection_ref: s1.id, status: 502, blames: "callee" }
+    expect(stalls([stallRule], [{ root: ask, rows: [ask, s1, f502] }], [], 500, Date.now())).toEqual([])
+  })
 })

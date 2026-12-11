@@ -204,6 +204,8 @@ const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: strin
   const rows = all.filter(worksOn(root, all)), answers = new Set<string>(); let stalled = false, row = root
   if (unmatchedUnservedOf(shared, root, all, openCaps) !== undefined) return { base: row, said: [] }
   if (isAwaitingAnswerOutcome(rows, root)) return { base: row, said: [] }
+  const lastOutage = rows.filter((r) => r.shape === SHAPE.FAILURE && (r.blames === "callee" || r.unserved === "llm_completion" || r.status === 0 || (typeof r.status === "number" && r.status >= 500))).sort(bySeq).at(-1)
+  if (lastOutage !== undefined && !rows.some((x) => x.seq > lastOutage.seq && !BOOKKEEPING.has(x.shape))) return { base: row, said: [] }
   for (const r of [...rows].sort(bySeq)) {
     if (said(r)) { stalled = true; continue } else if (ended(r)) continue
     const under = r.shape === SHAPE.SELECTION ? r.id : String(r.selection_ref)

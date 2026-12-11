@@ -31,7 +31,11 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const schemas = [...new Map(pool.filter((r) => r.shape === SHAPE.SHAPE_SCHEMA).sort(bySeq).map((r) => [`${String(r.target)}|${variant(r)}`, r])).values()]
   const ts = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" ? Date.parse(v) : Number.NaN
   const chKey = (r: Row): string => { const m = Array.isArray(r.calls) && typeof r.calls[0] === "object" && r.calls[0] !== null ? (r.calls[0] as { pointer?: { model?: unknown } }).pointer?.model : undefined; return typeof m === "string" && m.length > 0 ? `model:${m}` : `calls:${JSON.stringify(r.calls ?? null)}` }
-  const liveCh = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true), coolCh = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && f.unserved === "llm_completion" && now - ts(f.t) < 360_000).map((f) => String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1))), channels = liveCh.some((c) => !coolCh.has(c.id)) ? liveCh.filter((c) => !coolCh.has(c.id)) : liveCh
+  const chCallTypes = (r: Row): string[] => [...new Set((Array.isArray(r.calls) ? r.calls : []).map((c) => typeof c === "object" && c !== null ? (c as { pointer?: { type?: unknown } }).pointer?.type : undefined).filter((t): t is string => typeof t === "string" && t.length > 0))]
+  const rawLiveCh = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true)
+  const chServed = new Map(await Promise.all([...new Set(rawLiveCh.flatMap(chCallTypes))].map(async (t) => [t, await exists(t)] as const)))
+  const liveCh = rawLiveCh.filter((c) => chCallTypes(c).every((t) => chServed.get(t) === true))
+  const coolCh = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && f.unserved === "llm_completion" && now - ts(f.t) < 360_000).map((f) => String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1))), channels = liveCh.some((c) => !coolCh.has(c.id)) ? liveCh.filter((c) => !coolCh.has(c.id)) : liveCh
 
   const fieldMeets = (r: Row, k: string, v: unknown, ptr?: Record<string, unknown>): boolean => {
     if (typeof v === "object" && v !== null && !Array.isArray(v)) {
@@ -198,7 +202,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const servedDetector = (u: string | undefined) => (x: Row): boolean => u !== undefined && x.role === SHAPE.DETECTOR && typeof x.served === "string" && x.served === u
   const newsSince = (seq: number, also: (x: Row) => boolean = () => false): boolean => pool.some((x) => x.seq > seq && (informs(x) || learned(x) || also(x)))
   const settled = (k: string, also?: (x: Row) => boolean) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row))).at(-1)
-  const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => { const vs = await liveVessels(type); return vs.length <= 1 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }] : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra })) }
+  const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => { const rawVs = await liveVessels(type), vs = extra.rhythm === true && rawVs.some((v) => !v.includes("@")) ? rawVs.filter((v) => !v.includes("@")) : rawVs; return vs.length <= 1 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }] : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra })) }
   const producedTargets = new Set(schemas.map((s) => String(s.target)))
   const byTplId = new Map(pool.filter((x) => x.shape === SHAPE.ACTIVITY_TEMPLATE).map((x) => [x.id, x]))
   const tplRefOf = (c: Inner): string | undefined => { const ref = (c.pointer as { template_ref?: unknown } | undefined)?.template_ref; return typeof ref === "string" && ref.length > 0 ? ref : undefined }
