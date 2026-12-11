@@ -498,4 +498,30 @@ describe("realignment invariants in walk-vessel", () => {
     )!
     expect(bSup[0]).toBeCloseTo(2.0, 5)
   })
+
+  test("[MUST-FAIL] invalid legacy described schemas on bookkeeping/tool/gap/hex or shared-only inputs produce 0 interpolateCands and never veto produce/request", async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { applicable } = await import("../src/applicable")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const reqGap = { shape: "shape_schema", id: "ss-req-gap", seq: 2, role: "owner", target: "request", variant: "gap", inputs: ["gap"] }
+    const badSchemas = [
+      { shape: "shape_schema", id: "ss-hop", seq: 3, role: "described", target: "hop_execution_lane", inputs: ["hop"] },
+      { shape: "shape_schema", id: "ss-sel", seq: 4, role: "described", target: "selection_strand_digest", inputs: ["selection"] },
+      { shape: "shape_schema", id: "ss-tpl", seq: 5, role: "described", target: "activity_template_lane", inputs: ["activity_template"] },
+      { shape: "shape_schema", id: "ss-gap", seq: 6, role: "described", target: "unscoped_triage", inputs: [{ shape: "gap" }] },
+      { shape: "shape_schema", id: "ss-hex", seq: 7, role: "described", target: "hex_lane", inputs: ["6aa83b8971f493d126807fb2613e0c9b926320b55a67e6d85e39761e10fbb2bf"] },
+      { shape: "shape_schema", id: "ss-llm", seq: 8, role: "described", target: "llm_completion", inputs: ["world_changed"] },
+    ]
+    const gap = { shape: "gap", id: "g-repo-1", seq: 10, role: "detector", gap_id: "pull-sync-test-regression-local-tools-vessel", status: "open", repo: "local-tools-vessel" }
+    const sel = { shape: "selection", id: "sel-prev", seq: 11, role: "walk", root: gap.id, a: "produce/interpolate/hop/ch1" }
+    const hop = { shape: "hop", id: "hop-prev", seq: 12, role: "walk", phase: "ended", kind: "produce", selection_ref: sel.id, call_id: "c1" }
+    const tpl = { shape: "activity_template", id: "tpl-shared", seq: 13, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [] }
+    const cands = await applicable([ch, reqGap, ...badSchemas, tpl, gap, sel, hop], [], Date.now(), { root: gap.id, shared: new Set([ch.id, reqGap.id, ...badSchemas.map((s) => s.id), tpl.id]) })
+    expect(cands.some((c) => c.id.startsWith("produce/interpolate/"))).toBe(false)
+    expect(cands.map((c) => c.id)).toContain("produce/request/gap/ch1")
+  })
 })

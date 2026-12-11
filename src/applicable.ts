@@ -5,6 +5,16 @@ import { SHAPE, VESSEL_ID } from "./config"
 import { callProblem, shownValue } from "./inputs"
 
 const BOOKKEEPING = new Set<string>([SHAPE.SELECTION, SHAPE.HOP, SHAPE.FAILURE]), base = { pointer: {}, calls: [] as Inner[], t: "" }
+const NON_PROJECTABLE_INPUTS = new Set<string>([
+  "answer", "due", "request", "request_acts", "owner_seeded", "owner_template_seed", "outcome", "activity_template", "gap", "gapObservation", "gap_observation",
+  "stability", "person_wait", "ask_state", "authentication", "failure", "hop", "selection", "posterior", "record_lapsed", "record_read", "record_summary",
+  "record_wait", "record_wait_exact", "record_write", "channel", "shape_schema", "shape_description", "arm", "prior", "requires", "credits", "repository",
+  "rhythm", "failure_rule", "infra_window", "hold_fact", "wait_bound", "stall_rule", "suite_bound",
+  "interpolate", "produce", "llm_completion", "llmModelPolicy", "llmModelPolicy_write", "shapeDescriptions", "shapeProducers", "vesselCapability",
+  "vesselEndpoint", "vesselHealth", "vesselList", "vesselRegistry", "conceptSearch", "capabilityObservation", "surface_watch", "target_watch",
+  "target_probe", "uiView_write", "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
+])
+const SHAPE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/, TARGET_ID_RE = /^[a-z][a-z0-9_]{2,63}$/, HEX_ID_RE = /^[0-9a-f]{16,}$/i
 const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape) : String(e)
 const informs = (r: Row): boolean => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)
 const canon = (v: unknown): unknown => Array.isArray(v) ? v.map(canon) : typeof v === "object" && v !== null ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v
@@ -123,16 +133,22 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x)) || informs(x)))
   const declined = lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "" && lastReq.seq > lastZeroOutcomeSeq && !hasNewAfterLastReq
   const declinedSeq = declined ? lastReq.seq : -1
-  const descByInput = new Map<string, Row[]>()
+  const descByInput = new Map<string, Row[]>(), ansSet = new Set(Object.values(answers)), ownerTargets = new Set(schemas.filter((s) => s.role === SHAPE.OWNER).map((s) => String(s.target)))
+  const isValidOpenInput = (sh: string): boolean => SHAPE_ID_RE.test(sh) && !HEX_ID_RE.test(sh) && !NON_PROJECTABLE_INPUTS.has(sh) && !ownerTargets.has(sh) && !(vocab && sh in vocab) && !ansSet.has(sh)
+  const isValidOpenTarget = (tgt: string): boolean => TARGET_ID_RE.test(tgt) && !NON_PROJECTABLE_INPUTS.has(tgt) && !ownerTargets.has(tgt) && tgt !== "world_changed" && !(vocab && tgt in vocab) && !ansSet.has(tgt)
   for (const s of ready) {
-    if (s.role !== SHAPE.DESCRIBED || s.retired === true || supersededTargets.has(String(s.target ?? ""))) continue
+    const tgt = typeof s.target === "string" ? s.target.trim() : ""
+    if (s.role !== SHAPE.DESCRIBED || s.retired === true || !isValidOpenTarget(tgt) || supersededTargets.has(tgt)) continue
     const inList = [s.inputs ?? []].flat().map(shapeOf).filter(Boolean)
     if (inList.length !== 1) continue
     const inShape = inList[0]!
+    if (!isValidOpenInput(inShape)) continue
     descByInput.set(inShape, [...(descByInput.get(inShape) ?? []), s])
   }
   const interpolateCands = awaitingAnswerOutcome ? [] : (await Promise.all([...descByInput.entries()].sort(([a], [b]) => a.localeCompare(b)).map(async ([inShape, group]): Promise<Cand[]> => {
-    const newestInSeq = Math.max(-1, ...pool.filter((r) => r.shape === inShape).map((r) => r.seq))
+    const inRows = pool.filter((r) => r.shape === inShape && onThisRoot(r))
+    if (inRows.length === 0) return []
+    const newestInSeq = Math.max(-1, ...inRows.map((r) => r.seq))
     const targets = [...new Set(group.map((s) => String(s.target)))].sort(), prefix = `${SHAPE.PRODUCE}/${SHAPE.INTERPOLATE}/${inShape}/`
     const alreadyEnded = pool.some((x) => ((x.shape === SHAPE.SELECTION && String(x.a).startsWith(prefix) && endedProd.has(x.id)) || targets.includes(String(x.shape))) && x.seq > newestInSeq)
     const failedChs = new Set(pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a).startsWith(prefix) && x.seq > newestInSeq && failedProd.has(x.id)).map((x) => String(x.a).slice(prefix.length)))
