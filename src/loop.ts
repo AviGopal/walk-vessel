@@ -17,9 +17,10 @@ export const worksOn = (root: Row, rows: Row[]): ((r: Row) => boolean) => {
   const byId = new Map(rows.map((r) => [r.id, r])), sameGap = (id: string): boolean => { const x = byId.get(id); return isGapId(root.gap_id) && x !== undefined && x.shape === root.shape && x.role === root.role && JSON.stringify(x.gap_id) === JSON.stringify(root.gap_id) }
   return (r: Row): boolean => r.root === undefined || r.root === root.id || sameGap(String(r.root))
 }
+export const epKey = (root: Row): string => root.shape === "gap" && isGapId(root.gap_id) ? `gap:${JSON.stringify(root.gap_id)}` : root.id
 export const mergeEpisodes = (cache: Map<string, Row[]>, ep: Episodes): Episodes => {
-  const live = new Set(ep.roots.map((x) => x.root.id)); for (const id of cache.keys()) if (!live.has(id)) cache.delete(id)
-  const roots = ep.roots.map((x) => { const prev = x.delta === true ? cache.get(x.root.id) : undefined; let rows = x.rows; if (prev !== undefined) { if (x.rows.length === 0) rows = prev; else { const byId = new Map(prev.map((r) => [r.id, r])); for (const r of x.rows) byId.set(r.id, r); rows = [...byId.values()].sort(bySeq); cache.set(x.root.id, rows) } } else cache.set(x.root.id, rows); return { ...x, rows } })
+  const live = new Set(ep.roots.map((x) => epKey(x.root))); for (const id of cache.keys()) if (!live.has(id)) cache.delete(id)
+  const roots = ep.roots.map((x) => { const k = epKey(x.root), prev = x.delta === true ? cache.get(k) : undefined; let rows = x.rows; if (prev !== undefined) { if (x.rows.length === 0) rows = prev; else { const byId = new Map(prev.map((r) => [r.id, r])); for (const r of x.rows) byId.set(r.id, r); rows = [...byId.values()].sort(bySeq); cache.set(k, rows) } } else cache.set(k, rows); return { ...x, rows } })
   return { ...(typeof ep.at_seq === "number" ? { at_seq: ep.at_seq } : {}), shared: ep.shared, roots }
 }
 export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), answers: Record<string, string> = {}, arm?: Row, head?: number, held?: Held, cache?: Map<string, ChoiceEntry>, openCaps = openCapsOf(shared, roots)): Promise<Option[]> => {
@@ -70,7 +71,7 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
   const rhythmBoost = rCand ? (typeof rCand.weight === "number" && Number.isFinite(rCand.weight) && rCand.weight > 0 ? rCand.weight : 8) : 1
   if (rootPosts === undefined && rootMetas === undefined) return w * rhythmBoost
   const rp = rootPosts?.get(root) ?? { alpha: 1, beta: 1 }, pHat = rp.alpha + rp.beta > 0 ? rp.alpha / (rp.alpha + rp.beta) : 0.5
-  const activeRoles = rootMetas ? [...new Set(options.map((o) => rootMetas.get(o.root)?.role))] : []
+  const activeRoles = rootMetas ? [...new Set([...rootMetas.values()].map((m) => m.role))] : []
   const role = rootMetas?.get(root)?.role, hasInteractive = activeRoles.includes(SHAPE.PERSON) || activeRoles.includes("operator")
   const roleScale = hasInteractive ? (role === SHAPE.PERSON || role === "operator" ? 10 : 0.25) : rhythmBoost
   return Math.max(1e-2, w * roleScale * pHat)
@@ -78,8 +79,11 @@ export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: 
 export const nextLeaseState = (prev: RootLease | undefined, roots: Array<{ root: Row; rows: Row[]; dues?: number[] }>, options: Option[], sliceHops: number, now: number): { activeLease?: string; seenPersonMaxSeq: number } => {
   const personMaxSeq = Math.max(0, ...roots.filter(({ root }) => root.role === SHAPE.PERSON).map(({ root }) => root.seq))
   const anyOverdue = roots.some(({ dues }) => (dues ?? []).some((at) => at <= now)), leased = prev ? roots.find(({ root }) => root.id === prev.root || (isGapId(prev.gapId) && root.shape === "gap" && JSON.stringify(root.gap_id) === JSON.stringify(prev.gapId))) : undefined, leasedId = leased?.root.id ?? prev?.root
-  const hasChained = prev !== undefined && options.some((o) => o.root === leasedId && o.cand.frontier !== undefined)
-  const valid = prev !== undefined && leasedId !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && options.some((o) => o.root === leasedId && o.cand.kind !== SHAPE.WAIT_FOR)
+  const leasedInteractive = leased?.root.role === SHAPE.PERSON || leased?.root.role === "operator"
+  const interactiveReady = roots.some(({ root }) => (root.role === SHAPE.PERSON || root.role === "operator") && options.some((o) => o.root === root.id && o.cand.kind !== SHAPE.WAIT_FOR))
+  const preempted = !leasedInteractive && interactiveReady
+  const hasChained = prev !== undefined && options.some((o) => o.root === leasedId && (o.cand.frontier !== undefined || o.cand.from !== undefined))
+  const valid = prev !== undefined && !preempted && leasedId !== undefined && (prev.remaining > 0 || hasChained) && (prev.ticksUsed ?? 0) < sliceHops * 2 && sliceHops > 1 && !anyOverdue && options.some((o) => o.root === leasedId && o.cand.kind !== SHAPE.WAIT_FOR)
   return { ...(valid ? { activeLease: leasedId } : {}), seenPersonMaxSeq: personMaxSeq }
 }
 const SCALE = 2 ** 30
@@ -178,13 +182,15 @@ export const selectionRow = (arm: string, options: Option[], post: { at_seq: num
   }
 }
 export const UNREAD: Record<string, string[]> = { [SHAPE.SELECTION]: ["cands", "posts", "timing"] }
-type Clock = { rows?: number; ms?: number; ends?: number }
+type Clock = { rows?: number; ms?: number; ends?: number; maxHopsNoProgress?: number }
 const bySeq = (a: Row, b: Row): number => a.seq - b.seq
+const isProgressRow = (r: Row): boolean => (!BOOKKEEPING.has(String(r.shape)) && r.shape !== SHAPE.REQUEST && r.shape !== SHAPE.OUTCOME && r.shape !== SHAPE.DUE) || said(r)
 const stallClock = (shared: Row[]): Clock => {
   const newest = (f: (r: Row) => boolean): Row | undefined => shared.filter((r) => r.role === SHAPE.OWNER && f(r)).sort(bySeq).at(-1)
   const rule = newest((r) => r.shape === SHAPE.STALL_RULE), rhythm = newest((r) => r.shape === SHAPE.RHYTHM && r.target === SHAPE.STALL)
   const n = Number(rule?.after_rows), ms = typeof rhythm?.every_ms === "number" ? rhythm.every_ms : Number.NaN, s = rule?.ends_after, live = rule !== undefined && rule.retired !== true
-  return { ...(live && Number.isInteger(n) && n >= 1 ? { rows: n } : {}), ...(live && typeof s === "number" && Number.isInteger(s) && s >= 1 ? { ends: s } : {}), ...(rhythm !== undefined && rhythm.retired !== true && Number.isFinite(ms) && ms >= 1 ? { ms } : {}) }
+  const maxHops = typeof rhythm?.max_hops_without_progress === "number" && Number.isInteger(rhythm.max_hops_without_progress) && rhythm.max_hops_without_progress >= 4 ? rhythm.max_hops_without_progress : undefined
+  return { ...(live && Number.isInteger(n) && n >= 1 ? { rows: n } : {}), ...(live && typeof s === "number" && Number.isInteger(s) && s >= 1 ? { ends: s } : {}), ...(rhythm !== undefined && rhythm.retired !== true && Number.isFinite(ms) && ms >= 1 ? { ms } : {}), ...(rhythm !== undefined && rhythm.retired !== true && maxHops !== undefined ? { maxHopsNoProgress: maxHops } : {}) }
 }
 const said = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind === SHAPE.STALL && r.selection_ref === undefined, ended = (r: Row): boolean => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL
 export const openCapsOf = (shared: Row[], roots: Array<{ root: Row }>): string[] => [...new Set(roots.map(({ root: g }) => g.shape === "gap" && g.status === "open" && typeof g.unserved === "string" && g.unserved !== "" && !shared.some((x) => x.seq > g.seq && x.role === SHAPE.DETECTOR && x.served === g.unserved) ? g.unserved : "").filter(Boolean))]
@@ -226,9 +232,22 @@ export const stallDue = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>
   return dues.length > 0 ? Math.min(...dues) : undefined
 }
 export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, options: Array<{ root: string }>, at: number, now: number): Array<Record<string, unknown>> => {
-  const c = stallClock(shared); if (c.rows === undefined && c.ms === undefined) return []
+  const c = stallClock(shared); if (c.rows === undefined && c.ms === undefined && c.maxHopsNoProgress === undefined) return []
   const moving = new Set(options.map((o) => o.root)), oc = openCapsOf(shared, roots), out: Array<Record<string, unknown>> = []
-  for (const { root, rows } of roots.filter(({ root }) => !moving.has(root.id))) {
+  for (const { root, rows } of roots) {
+    if (root.shape === SHAPE.ARM) continue
+    const mine = rows.filter(worksOn(root, rows)).sort(bySeq)
+    if (c.maxHopsNoProgress !== undefined && !mine.some((r) => ended(r))) {
+      const lastProgressSeq = mine.reduce((m, r) => isProgressRow(r) ? Math.max(m, r.seq) : m, root.seq)
+      const hopsSince = mine.filter((r) => r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && r.seq > lastProgressSeq).length
+      if (hopsSince >= c.maxHopsNoProgress) {
+        const list = mine.filter((r) => said(r)), ends = c.ends ?? 2
+        out.push({ shape: SHAPE.FAILURE, kind: SHAPE.STALL, reason: "no_progress", root: root.id, hops_without_progress: hopsSince, since_seq: lastProgressSeq, said: list.length + 1, ends_after: ends, input_refs: [root.id] })
+        if (list.length + 1 >= ends) out.push({ shape: SHAPE.FAILURE, ends: SHAPE.STALL, reason: "no_progress", root: root.id, input_refs: [root.id, ...(list.at(-1) ? [list.at(-1)!.id] : [])] })
+        continue
+      }
+    }
+    if (moving.has(root.id)) continue
     const { base, said: list, ends, from } = stallOf(shared, root, rows, c, oc); if (!from) continue
     const byRows = c.rows !== undefined && Number.isFinite(at) && at - from.seq >= c.rows, t = Date.parse(String(from.t)), byTime = c.ms !== undefined && Number.isFinite(now) && Number.isFinite(t) && now - t >= c.ms
     if (!byRows && !byTime) continue
@@ -249,7 +268,7 @@ export const drawn = (arm: string, shared: Row[], options: Option[], post: { at_
 export const chain = async (): Promise<void> => {
   const armRow = (await readUntil(() => loopCall(SHAPE.RECORD_WAIT_EXACT, { shapes: [SHAPE.ARM], after_seq: 0, where: { vessel_id: VESSEL_ID } }), isArm, "arm row")) as Row | undefined
   if (armRow === undefined) return
-  const arm = String(armRow.arm), asOf = Number(armRow.as_of_seq), epCache = new Map<string, Row[]>(), choiceCache = new Map<string, ChoiceEntry>(), inFlight = new Map<string, Promise<void>>(), leases = new Map<string, RootLease>()
+  const arm = String(armRow.arm), asOf = Number(armRow.as_of_seq), epCache = new Map<string, Row[]>(), choiceCache = new Map<string, ChoiceEntry>(), inFlight = new Map<string, Promise<void>>(), inFlightEpisodes = new Set<string>(), leases = new Map<string, RootLease>()
   let head: number | undefined, reread = false, epSeq = 0, maxSlots = 1
   while (!stopped()) {
     if (inFlight.size >= maxSlots) { await Promise.race(inFlight.values()); continue }
@@ -257,8 +276,9 @@ export const chain = async (): Promise<void> => {
     const read = await readUntil(() => { epReads++; return loopCall(SHAPE.RECORD_READ, { episode: VESSEL_ID, roots: "all", arm: "beside", after_seq: epSeq }) }, isEpisodes, "episodes")
     if (read === undefined) break
     const episodesMs = ms(t0), merged = mergeEpisodes(epCache, asEpisodes(read)), { shared, roots } = merged; maxSlots = maxSlotsOf(shared)
-    if (typeof merged.at_seq === "number") epSeq = merged.at_seq; for (const id of choiceCache.keys()) if (!epCache.has(id)) choiceCache.delete(id)
-    const openCaps = openCapsOf(shared, roots), freeRoots = inFlight.size > 0 ? roots.filter((ep) => ep.root.shape === SHAPE.ARM || !inFlight.has(conflictKey(ep))) : roots, t1 = performance.now(), held: Held = { moving: new Set(), still: [] }, now = Date.now()
+    if (typeof merged.at_seq === "number") epSeq = merged.at_seq
+    const liveRootIds = new Set(roots.map((x) => x.root.id)); for (const id of choiceCache.keys()) if (!liveRootIds.has(id)) choiceCache.delete(id)
+    const openCaps = openCapsOf(shared, roots), freeRoots = inFlight.size > 0 ? roots.filter((ep) => ep.root.shape === SHAPE.ARM || (!inFlight.has(conflictKey(ep)) && !inFlightEpisodes.has(epKey(ep.root)))) : roots, t1 = performance.now(), held: Held = { moving: new Set(), still: [] }, now = Date.now()
     const options = await choices(shared, freeRoots, now, await shapeAnswers(), armRow, head, held, choiceCache, openCaps), choicesMs = ms(t1)
     let wrote = 0; if (!reread) for (const h of held.still) wrote += await recordSkipped(h.pool, h.skipped, undefined, h.root); if ((reread = wrote > 0)) continue
     if (inFlight.size > 0 && options.every((o) => o.cand.kind === SHAPE.WAIT_FOR)) { await Promise.race(inFlight.values()); continue }
@@ -271,10 +291,12 @@ export const chain = async (): Promise<void> => {
     const sliceHops = sliceHopsOf(shared); let leaseKey: string | undefined, leaseState: { activeLease?: string; seenPersonMaxSeq: number } = nextLeaseState(undefined, freeRoots, options, sliceHops, now)
     for (const [k, l] of leases) { if (inFlight.has(k)) continue; const st = nextLeaseState(l, freeRoots, options, sliceHops, now); if (st.activeLease) { leaseKey = k; leaseState = st; break } }
     const t3 = performance.now(), { i, row } = drawn(arm, shared, options, post, Date.now() >>> 0, { episodes_ms: episodesMs, episodes_reads: epReads, choices_ms: choicesMs, posterior_ms: posteriorMs, posterior_reads: postReads, cands: options.length, cells: new Set(cells).size }, t3, { rootPosts, rootMetas, leasedRoot: leaseState.activeLease, roots: freeRoots })
-    const { cand: a, pool, skipped } = options[i], chosenRoot = options[i].root, chosenEp = roots.find((ep) => ep.root.id === chosenRoot), cKey = chosenEp ? conflictKey(chosenEp) : "root:" + chosenRoot, prevLease = leaseKey === cKey ? leases.get(cKey) : undefined, sameLease = leaseState.activeLease === chosenRoot && prevLease !== undefined, sel = await writeRow(row); if (leaseKey && leaseKey !== cKey) leases.delete(leaseKey)
-    await recordSkipped(pool, skipped, sel); for (const st of tickStalls(shared, roots, [...options, ...roots.filter((ep) => inFlight.has(conflictKey(ep))).map((ep) => ({ root: ep.root.id }))], held, Number(sel.seq), now)) await writeRow(st)
-    const run = async () => { const r = await execute(a, sel, pool.map((x) => x.id)), rem = Math.max(0, r.transientCalleeFailure ? (sameLease ? prevLease!.remaining : sliceHops) : (sameLease ? prevLease!.remaining - 1 : sliceHops - 1)), tk = sameLease ? (prevLease!.ticksUsed ?? 0) + 1 : 1; if (sliceHops > 1 && tk < sliceHops * 2 && a.kind !== SHAPE.WAIT_FOR && chosenRoot !== armRow.id && a.rhythm !== true) leases.set(cKey, { root: chosenRoot, ...(isGapId(chosenEp?.root.gap_id) ? { gapId: chosenEp!.root.gap_id } : {}), remaining: rem, ticksUsed: tk, seenPersonMaxSeq: leaseState.seenPersonMaxSeq }); else leases.delete(cKey) }
-    if (maxSlots <= 1 || a.kind === SHAPE.WAIT_FOR) await run(); else { const t = run().finally(() => { inFlight.delete(cKey) }); inFlight.set(cKey, t) }
+    const { cand: a, pool, skipped } = options[i], chosenRoot = options[i].root, chosenEp = roots.find((ep) => ep.root.id === chosenRoot), baseKey = chosenEp ? conflictKey(chosenEp) : "root:" + chosenRoot, cKey = chosenRoot === armRow.id && a.rhythm === true ? `rhythm:${chosenRoot}:${a.id}` : baseKey, chosenEpKey = chosenEp ? epKey(chosenEp.root) : chosenRoot
+    const prevLease = leaseKey !== undefined ? leases.get(leaseKey) : leases.get(baseKey), sameLease = leaseState.activeLease === chosenRoot && prevLease !== undefined, sel = await writeRow(row)
+    if (leaseKey && leaseKey !== baseKey) leases.delete(leaseKey)
+    await recordSkipped(pool, skipped, sel); for (const st of tickStalls(shared, roots, [...options, ...roots.filter((ep) => inFlight.has(conflictKey(ep)) || inFlightEpisodes.has(epKey(ep.root))).map((ep) => ({ root: ep.root.id }))], held, Number(sel.seq), now)) await writeRow(st)
+    const run = async () => { const r = await execute(a, sel, pool.map((x) => x.id)), rem = Math.max(0, r.transientCalleeFailure ? (sameLease ? prevLease!.remaining : sliceHops) : (sameLease ? prevLease!.remaining - 1 : sliceHops - 1)), tk = sameLease ? (prevLease!.ticksUsed ?? 0) + 1 : 1; if (sliceHops > 1 && tk < sliceHops * 2 && a.kind !== SHAPE.WAIT_FOR && chosenRoot !== armRow.id && a.rhythm !== true) leases.set(baseKey, { root: chosenRoot, ...(isGapId(chosenEp?.root.gap_id) ? { gapId: chosenEp!.root.gap_id } : {}), remaining: rem, ticksUsed: tk, seenPersonMaxSeq: leaseState.seenPersonMaxSeq }); else leases.delete(baseKey) }
+    if (maxSlots <= 1 || a.kind === SHAPE.WAIT_FOR) await run(); else { if (chosenRoot !== armRow.id) inFlightEpisodes.add(chosenEpKey); const t = run().finally(() => { inFlight.delete(cKey); inFlightEpisodes.delete(chosenEpKey) }); inFlight.set(cKey, t) }
   }
   await Promise.allSettled(inFlight.values())
 }

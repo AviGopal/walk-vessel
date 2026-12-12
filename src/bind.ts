@@ -44,7 +44,8 @@ export const bind = (value: unknown, scope: Scope): Bound => {
 }
 
 export const inputsOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string): Array<Row | undefined> => sigIn.map((shape) => {
-  const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
+  const okRow = (r: Row): boolean => typeof r.r !== "number" || r.r !== 0
+  const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && okRow(r) && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described" || r.role === "person") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
   const rows = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(rows.map((r) => r.repo).filter((x) => typeof x === "string"))
   return repos.size <= 1 ? rows.at(-1) : repo === undefined ? undefined : rows.filter((r) => r.repo === repo).at(-1)
 })
@@ -52,7 +53,8 @@ export const inputTuplesOf = (pool: Row[], roots: string | string[], sigIn: stri
   if (sigIn.length === 0) return [[]]
   const slots: Row[][] = []
   for (const shape of sigIn) {
-    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
+    const okRow = (r: Row): boolean => typeof r.r !== "number" || r.r !== 0
+    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && okRow(r) && (r.id === root || (((r.writer === walk && typeof r.call_id === "string") || r.role === "described" || r.role === "person") && (r.root === root || [r.input_refs].flat().map(String).includes(root))))).sort((a, b) => a.seq - b.seq)
     const raw = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(raw.map((r) => r.repo).filter((x) => typeof x === "string"))
     const filtered = repos.size <= 1 ? raw : repo === undefined ? [] : raw.filter((r) => r.repo === repo)
     if (filtered.length === 0) return []

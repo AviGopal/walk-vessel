@@ -74,8 +74,9 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const readable = new Set(schemas.flatMap((x) => [x.inputs, x.context ?? []].flat().filter((e) => !answersACall(e)).map(shapeOf)))
   const learned = (r: Row): boolean => r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && readable.has(String(r.shape)) && note.shared?.has(r.id) !== true
   const heldNew = new Set<string>(), told = new Set<string>()
+  const normReason = (s: string): string => s.replace(/\s*\(row \d+\)/g, "").replace(/\bat seq \d+\b/g, "at seq")
   for (const r of [...pool].sort(bySeq)) {
-    if (r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.request_ref !== undefined) { const k = JSON.stringify([r.unserved].flat().map(String).sort()); if (!told.has(k)) heldNew.add(r.id); told.add(k) }
+    if (r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.request_ref !== undefined) { const k = JSON.stringify([r.unserved].flat().map((x) => normReason(String(x))).sort()); if (!told.has(k)) heldNew.add(r.id); told.add(k) }
     else if (learned(r)) told.clear()
   }
 
@@ -199,10 +200,38 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return []
   })
+  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "shapeProducers", "vesselRegistry", "vesselCapability"])
+  const isStateChangingCall = (pt: string): boolean => pt !== "" && !READ_ONLY_CALLS.has(pt)
+  const anyFailedCallIds = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.call_id === "string").map((f) => String(f.call_id)))
+  const anyFailedSels = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.selection_ref === "string").map((f) => String(f.selection_ref)))
+  const lastStateChangeSeq = pool.reduce((m, r) => {
+    if (r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))) {
+      const pt = String(r.pointer_type ?? startedOf.get(String(r.call_id))?.pointer_type ?? "")
+      if (isStateChangingCall(pt)) return Math.max(m, r.seq)
+    }
+    return m
+  }, -1)
+  const answeredReadByKey = new Map<string, number>()
+  for (const h of pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && r.kind === SHAPE.CALL && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))).sort(bySeq)) {
+    if (h.seq <= lastStateChangeSeq) continue
+    const st = startedOf.get(String(h.call_id))
+    const pt = String(h.pointer_type ?? st?.pointer_type ?? "")
+    if (!READ_ONLY_CALLS.has(pt)) continue
+    const sel = byId.get(String(h.selection_ref)), req = sel?.from ? byId.get(String(sel.from)) : undefined
+    const ptr = (req?.pointer ?? {}) as Record<string, unknown>
+    const rawArgs = Object.keys(ptr).length > 0 ? argsOf(ptr) : (st?.args as Record<string, unknown> | undefined)
+    if (rawArgs !== undefined) answeredReadByKey.set(callKey(pt, rawArgs), h.seq)
+  }
   const servedDetector = (u: string | undefined) => (x: Row): boolean => u !== undefined && x.role === SHAPE.DETECTOR && typeof x.served === "string" && x.served === u
-  const newsSince = (seq: number, also: (x: Row) => boolean = () => false): boolean => pool.some((x) => x.seq > seq && (informs(x) || learned(x) || also(x)))
-  const settled = (k: string, also?: (x: Row) => boolean) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row))).at(-1)
-  const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => { const rawVs = await liveVessels(type), vs = extra.rhythm === true && rawVs.some((v) => !v.includes("@")) ? rawVs.filter((v) => !v.includes("@")) : rawVs; return vs.length <= 1 ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }] : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra })) }
+  const stateChanged = (x: Row): boolean => x.shape === SHAPE.HOP && x.phase === ENDED && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN) && isStateChangingCall(String(x.pointer_type ?? startedOf.get(String(x.call_id))?.pointer_type ?? ""))
+  const newsSince = (seq: number, also: (x: Row) => boolean = () => false, writeOnly = false): boolean => pool.some((x) => x.seq > seq && ((writeOnly ? stateChanged(x) : informs(x)) || learned(x) || also(x)))
+  const settled = (k: string, also?: (x: Row) => boolean, writeOnly = false) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row), writeOnly)).at(-1)
+  const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => {
+    const rawVs = await liveVessels(type), vs = extra.rhythm === true && rawVs.some((v) => !v.includes("@")) ? rawVs.filter((v) => !v.includes("@")) : rawVs
+    return vs.length <= 1
+      ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }]
+      : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra }))
+  }
   const producedTargets = new Set(schemas.map((s) => String(s.target)))
   const byTplId = new Map(pool.filter((x) => x.shape === SHAPE.ACTIVITY_TEMPLATE).map((x) => [x.id, x]))
   const tplRefOf = (c: Inner): string | undefined => { const ref = (c.pointer as { template_ref?: unknown } | undefined)?.template_ref; return typeof ref === "string" && ref.length > 0 ? ref : undefined }
@@ -223,8 +252,10 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
-    const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey)
-    const gate = [...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
+    const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey, undefined, isStateChangingCall(type))
+    const dupReadSeq = READ_ONLY_CALLS.has(type) ? answeredReadByKey.get(asKey) : undefined
+    const dupReason = prior === undefined && dupReadSeq !== undefined ? [`${type}: identical read already answered at seq ${dupReadSeq} with no intervening write; advance to the next step or emit {"none": "<why>"}`] : []
+    const gate = [...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
     if (served && !answered.has(r.id) && gate.length > 0) skipped.push({ id: r.id, unserved: gate, of: "request", ...(refsOfReasons(gate).length > 0 ? { against_refs: refsOfReasons(gate) } : {}) })
     return served && !answered.has(r.id) && gate.length === 0 ? expandCall(type, r.pointer as Record<string, unknown>, { from: r.id, reads: [r.shape], consumed_refs: [r.id] }) : []
   }))
@@ -257,7 +288,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const scheduled = new Set(rhythms.keys())
   for (const [t, r] of [...rhythms]) if (r.retired === true || !((typeof r.every_rows === "number" && r.every_rows >= 1) || (typeof r.every_ms === "number" && r.every_ms >= 1))) rhythms.delete(t)
   const due = (t: Row): boolean => rhythmDueOf(rhythms.get(t.id), pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a) === `${SHAPE.RUN}/${t.id}`))
-  const templates = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && (!scheduled.has(r.id) ? stabilityOk : due(r)) && (r.sig as { in: string[] }).in.every((x) => have.has(x)))
+  const templates = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in) && (!scheduled.has(r.id) ? stabilityOk : due(r)) && (r.sig as { in: string[] }).in.every((x) => have.has(x)))
   const walked = templates.map((r) => walkTpl(r.calls as Inner[], new Set([r.id]), 0))
   const unserved = await Promise.all(templates.map(async (_r, i) => {
     const { leaves, invalid } = walked[i], shapes = [...new Set(leaves.map((c) => c.shape))], srv = await Promise.all(shapes.map(exists))

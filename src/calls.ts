@@ -109,9 +109,10 @@ const recordAnswer = async (sel: Row, s: Served | undefined, callId: string, ste
   if (!sharedServer(s)) return undefined
   const { fields, row } = recordFields(sel, s!.shape, s!.body, callId, stepRefs), whole = JSON.stringify(fields), bytes = whole.length
   if (bytes <= RECORDED_MAX) return await writeRow(row)
+  const metaKeys = ["path", "cwd", "command", "repo", "tree", "head", "exit_code", "timed_out"] as const
+  const meta = Object.fromEntries(metaKeys.filter((k) => s!.body[k] !== undefined && (typeof s!.body[k] === "string" || typeof s!.body[k] === "number" || typeof s!.body[k] === "boolean")).map((k) => [k, typeof s!.body[k] === "string" ? (s!.body[k] as string).slice(0, 400) : s!.body[k]]))
   const boundedRow = {
-    shape: s!.shape, truncated: true, bytes, head: whole.slice(0, 32 * 1024), tail: whole.slice(-16 * 1024),
-    ...(typeof s!.body.path === "string" ? { path: s!.body.path } : {}),
+    shape: s!.shape, ...meta, truncated: true, bytes, head: whole.slice(0, 4 * 1024), tail: whole.slice(-2 * 1024),
     pointer_ref: callId, selection_ref: sel.id, call_id: callId, input_refs: row.input_refs,
   }
   return await writeRow(boundedRow)
@@ -178,7 +179,7 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
       return { ok: false, ...(r.status === 0 || r.status === 408 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504 || unserved !== undefined ? { transientCalleeFailure: true } : {}) }
     }
     const served = kind === SHAPE.CALL || kind === SHAPE.RUN ? await answerServed(String(pointer.type), r.body).catch(() => undefined) : undefined
-    await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind, selection_ref: sel.id, output: bounded(r.body, HOP_OUTPUT_MAX), input_refs: refs, ...(served?.mine && served.its && served.its.size === 0 ? { unrecorded: { shape: served.shape, why: "unserved" } } : {}) })
+    await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), ...(args ? { args: bounded(args.args, 512) } : {}), output: bounded(r.body, HOP_OUTPUT_MAX), input_refs: refs, ...(served?.mine && served.its && served.its.size === 0 ? { unrecorded: { shape: served.shape, why: "unserved" } } : {}) })
     if ((kind === SHAPE.CALL || kind === SHAPE.RUN) && typeof r.body === "object" && r.body !== null && !Array.isArray(r.body)) await recordRefreshed(sel, String(pointer.type), body as Record<string, unknown>, callId, stepRefs)
     const answerRow = await recordAnswer(sel, served, callId, stepRefs)
     return { ok: true, body: r.body, answerRow }

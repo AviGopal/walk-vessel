@@ -2,6 +2,10 @@
   "name": "walk-vessel",
   "private": true,
   "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
   "dependencies": {},
   "devDependencies": {
     "bun-types": "1.4.4",
