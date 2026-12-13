@@ -184,7 +184,26 @@ export const selectionRow = (arm: string, options: Option[], post: { at_seq: num
 export const UNREAD: Record<string, string[]> = { [SHAPE.SELECTION]: ["cands", "posts", "timing"] }
 type Clock = { rows?: number; ms?: number; ends?: number; maxHopsNoProgress?: number }
 const bySeq = (a: Row, b: Row): number => a.seq - b.seq
-const isProgressRow = (r: Row): boolean => (!BOOKKEEPING.has(String(r.shape)) && r.shape !== SHAPE.REQUEST && r.shape !== SHAPE.OUTCOME && r.shape !== SHAPE.DUE) || said(r)
+const NON_PROGRESS = new Set<string>([...BOOKKEEPING, SHAPE.REQUEST, SHAPE.OUTCOME, SHAPE.DUE])
+const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: number } => {
+  const seenShapes = new Set<string>([String(root.shape)]), seenCommits = new Set<string>()
+  let lastRealSeq = root.seq, lastSeq = root.seq
+  for (const r of mine) {
+    if (r.id === root.id) continue
+    if (said(r)) { lastSeq = Math.max(lastSeq, r.seq); continue }
+    const sh = String(r.shape ?? "")
+    if (NON_PROGRESS.has(sh)) continue
+    const exo = r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED
+    const firstShape = !seenShapes.has(sh)
+    seenShapes.add(sh)
+    const ck = typeof r.commit === "string" && r.commit !== "" ? `c:${r.commit}` : typeof r.tree === "string" && r.tree !== "" ? `t:${r.tree}` : ""
+    const newTree = ck !== "" && !seenCommits.has(ck) && seenCommits.size < 6
+    if (newTree) seenCommits.add(ck)
+    const milestone = sh === "answer" || sh === "gitLand" || sh === "gapObservation" || sh === SHAPE.ACTIVITY_TEMPLATE || sh === SHAPE.SHAPE_SCHEMA
+    if (exo || firstShape || newTree || milestone) { lastRealSeq = Math.max(lastRealSeq, r.seq); lastSeq = Math.max(lastSeq, r.seq) }
+  }
+  return { lastRealSeq, lastSeq }
+}
 const stallClock = (shared: Row[]): Clock => {
   const newest = (f: (r: Row) => boolean): Row | undefined => shared.filter((r) => r.role === SHAPE.OWNER && f(r)).sort(bySeq).at(-1)
   const rule = newest((r) => r.shape === SHAPE.STALL_RULE), rhythm = newest((r) => r.shape === SHAPE.RHYTHM && r.target === SHAPE.STALL)
@@ -237,14 +256,26 @@ export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, 
   for (const { root, rows } of roots) {
     if (root.shape === SHAPE.ARM) continue
     const mine = rows.filter(worksOn(root, rows)).sort(bySeq)
-    if (c.maxHopsNoProgress !== undefined && !mine.some((r) => ended(r))) {
-      const lastProgressSeq = mine.reduce((m, r) => isProgressRow(r) ? Math.max(m, r.seq) : m, root.seq)
-      const hopsSince = mine.filter((r) => r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && r.seq > lastProgressSeq).length
-      if (hopsSince >= c.maxHopsNoProgress) {
-        const list = mine.filter((r) => said(r)), ends = c.ends ?? 2
-        out.push({ shape: SHAPE.FAILURE, kind: SHAPE.STALL, reason: "no_progress", root: root.id, hops_without_progress: hopsSince, since_seq: lastProgressSeq, said: list.length + 1, ends_after: ends, input_refs: [root.id] })
-        if (list.length + 1 >= ends) out.push({ shape: SHAPE.FAILURE, ends: SHAPE.STALL, reason: "no_progress", root: root.id, input_refs: [root.id, ...(list.at(-1) ? [list.at(-1)!.id] : [])] })
-        continue
+    if (c.maxHopsNoProgress !== undefined) {
+      const lastNoProgEnd = mine.filter((r) => ended(r) && r.reason === "no_progress").at(-1)
+      const wakeRow = lastNoProgEnd === undefined ? undefined
+        : [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > lastNoProgEnd.seq && installsRepoOrWalk([x], root.repo)), ...mine.filter((x) => x.seq > lastNoProgEnd.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED)].sort(bySeq).at(-1)
+      if (lastNoProgEnd !== undefined && wakeRow === undefined) continue
+      if (!mine.some((r) => ended(r) && r.reason !== "no_progress" && r.seq > (wakeRow?.seq ?? -1))) {
+        const activeMine = wakeRow === undefined ? mine : mine.filter((r) => r.seq >= wakeRow.seq), baseRoot = wakeRow ?? root
+        const { lastRealSeq, lastSeq: lastProgressSeq } = progressOf(activeMine, baseRoot)
+        const hopsSince = activeMine.filter((r) => r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && r.seq > lastProgressSeq).length
+        if (hopsSince >= c.maxHopsNoProgress) {
+          const list = activeMine.filter((r) => said(r) && r.seq > lastRealSeq), ends = c.ends ?? 2
+          out.push({ shape: SHAPE.FAILURE, kind: SHAPE.STALL, reason: "no_progress", root: root.id, hops_without_progress: hopsSince, since_seq: lastProgressSeq, said: list.length + 1, ends_after: ends, note: "no new episode state produced across these hops; test a concrete state change or conclude", input_refs: [root.id] })
+          if (list.length + 1 >= ends) {
+            const first = list[0]?.seq ?? lastRealSeq, refs = [root.id, ...(list.at(-1) ? [list.at(-1)!.id] : [])]
+            const ans = activeMine.filter((r) => r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && r.seq > first && String(r.a).startsWith(`${SHAPE.PRODUCE}/`))
+            for (const s of ans) out.push({ shape: SHAPE.FAILURE, ends: SHAPE.STALL, reason: "no_progress", root: root.id, selection_ref: s.id, input_refs: refs })
+            if (ans.length === 0) out.push({ shape: SHAPE.FAILURE, ends: SHAPE.STALL, reason: "no_progress", root: root.id, input_refs: refs })
+          }
+          continue
+        }
       }
     }
     if (moving.has(root.id)) continue

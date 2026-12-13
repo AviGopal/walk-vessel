@@ -128,6 +128,12 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const callable = (r: Row): boolean => typeof (r.pointer as { type?: unknown } | undefined)?.type === "string" && String((r.pointer as { type: string }).type).trim() !== ""
   const sameGap = (r: Row): boolean => rootRow !== undefined && rootRow.shape === "gap" && rootRow.gap_id !== undefined && r.shape === "gap" && r.role === rootRow.role && JSON.stringify(r.gap_id) === JSON.stringify(rootRow.gap_id)
   const onThisRoot = (r: Row): boolean => note.shared?.has(r.id) !== true && (note.root === undefined || r.root === undefined || String(r.root) === note.root || sameGap(r) || (typeof r.root === "string" && (() => { const rr = byId.get(r.root); return rr !== undefined && sameGap(rr) })()))
+  const lastNoProgEndSeq = note.root === undefined || rootRow?.shape === SHAPE.ARM ? -1
+    : pool.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL && r.reason === "no_progress" && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
+  if (lastNoProgEndSeq >= 0) {
+    const woken = pool.some((x) => x.seq > lastNoProgEndSeq && ((onThisRoot(x) && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED) || (x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && installsRepoOrWalk([x], rootRow?.repo))))
+    if (!woken) return idleNow ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [] } }] : []
+  }
   const lastZeroOutcomeSeq = pool.filter((r) => (r.shape === SHAPE.OUTCOME || (r.role === SHAPE.PERSON && typeof r.r === "number" && r.r === 0)) && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
   const supersededTargets = new Set<string>(schemas.filter((s) => s.retired !== true).flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
   const activeDescSchemas = schemas.filter((s) => s.role === SHAPE.DESCRIBED && s.retired !== true && !supersededTargets.has(String(s.target ?? "")))
