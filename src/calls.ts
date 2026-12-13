@@ -72,7 +72,13 @@ export const servers = async (shape: string): Promise<Set<string> | null> => {
   const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vessels = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels
   return r.ok && Array.isArray(vessels) ? new Set(vessels.map((v) => String(v.vesselId))) : null
 }
-export const liveVessels = async (shape: string): Promise<string[]> => { const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vs = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels; return r.ok && Array.isArray(vs) ? [...new Set(vs.map((v) => typeof v?.vesselId === "string" ? v.vesselId : "").filter(Boolean))].sort() : [] }
+export const liveVessels = async (shape: string): Promise<string[]> => {
+  const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape })
+  const vs = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown; egress_unreachable?: unknown; metadata?: { egress_unreachable?: unknown } }> } } | null)?.content?.vessels
+  return r.ok && Array.isArray(vs)
+    ? [...new Set(vs.filter((v) => v?.egress_unreachable !== true && v?.metadata?.egress_unreachable !== true).map((v) => typeof v?.vesselId === "string" ? v.vesselId : "").filter(Boolean))].sort()
+    : []
+}
 
 type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null; body: Record<string, unknown> }
 const sharedServer = (s: Served | undefined): boolean => Boolean(s?.mine && s.its && [...s.its].some((v) => s.mine!.has(v)))
@@ -210,14 +216,15 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
       const stepRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...boundIds])]
       const res = await once(sel, SHAPE.RUN, { ...lessTransport(args, keepCid), ...(keepCid ? {} : { call_id: callId }), type: inner.shape, input_refs: args.via_ref !== undefined ? pool : stepRefs, selection_ref: sel.id }, callId, { args, bound: b.sources }, stepRefs, boundIds)
       if (!res.ok) return { ok: false, ...(res.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
-      scope.calls.push({ output: res.body, call_id: callId, ...(res.answerRow ? { row_id: res.answerRow.id } : {}) }); lastOutput = res.body
+      const outVal = typeof res.body === "object" && res.body !== null && !Array.isArray(res.body) && !("call_id" in res.body) ? { ...(res.body as Record<string, unknown>), call_id: callId } : res.body
+      scope.calls.push({ output: outVal, call_id: callId, ...(res.answerRow ? { row_id: res.answerRow.id } : {}) }); lastOutput = outVal
     }
   }
   return { ok: true, output: lastOutput }
 }
 
 const RUNNERS = new Map<string, Runner>([
-  [SHAPE.CALL, async (c, sel) => { const keepCid = declaresCallId(String(c.pointer.type)), clean = lessTransport(c.pointer, keepCid), { type: _t, ...rawArgs } = clean, callRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...(c.consumed_refs ?? []), ...(typeof sel.from === "string" ? [sel.from] : [])])], r = await once(sel, SHAPE.CALL, { ...clean, selection_ref: sel.id }, crypto.randomUUID(), Object.keys(rawArgs).length > 0 ? { args: rawArgs, bound: [] } : undefined, callRefs, c.consumed_refs); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
+  [SHAPE.CALL, async (c, sel) => { const callId = crypto.randomUUID(), keepCid = declaresCallId(String(c.pointer.type)), clean = lessTransport(c.pointer, keepCid), { type: _t, ...rawArgs } = clean, callRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...(c.consumed_refs ?? []), ...(typeof sel.from === "string" ? [sel.from] : [])])], r = await once(sel, SHAPE.CALL, { ...clean, ...(keepCid && clean.call_id === undefined ? { call_id: callId } : {}), selection_ref: sel.id }, callId, Object.keys(rawArgs).length > 0 ? { args: rawArgs, bound: [] } : undefined, callRefs, c.consumed_refs); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.PRODUCE, async (c, sel, pool) => { const id = crypto.randomUUID(), r = await once(sel, SHAPE.PRODUCE, { ...c.pointer, input_refs: pool, selection_ref: sel.id, call_id: id }, id); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],
   [SHAPE.WAIT_FOR, async (c, sel) => { await once(sel, SHAPE.WAIT_FOR, { ...c.pointer, type: SHAPE.RECORD_WAIT, after_seq: sel.posts_seq, episode: VESSEL_ID }, crypto.randomUUID()) }],
   [SHAPE.RUN, async (c, sel, pool) => { const r = await execTemplate(c.calls, { sig: { in: c.inputs ?? [] }, calls: [] }, c.id.slice(SHAPE.RUN.length + 1), sel, pool, c.children, 0); return r.transientCalleeFailure ? { transientCalleeFailure: true } : undefined }],

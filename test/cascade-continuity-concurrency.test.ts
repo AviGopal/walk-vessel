@@ -86,7 +86,7 @@ describe("Multi-step unmet pre-flight and unservedParked hold", () => {
   test("[MUST-FAIL] unservedParked holds produce/request after post-unserved decline until detector served arrives", async () => {
     const { applicable } = await import("../src/applicable")
     const realFetch = globalThis.fetch
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as unknown as typeof fetch
     try {
       const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
       const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"] })
@@ -109,7 +109,7 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
   test("[MUST-FAIL] llm_completion 502 cools failing channel while keeping healthy sibling and single-channel fallback", async () => {
     const { applicable } = await import("../src/applicable")
     const realFetch = globalThis.fetch
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as unknown as typeof fetch
     try {
       const now = 1_700_000_200_000
       const ch1 = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m-bad" } }] }, "ch-bad")
@@ -130,7 +130,7 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
   test("[MUST-FAIL] unParked holds produce/request after any post-unserved request until detector served arrives", async () => {
     const { applicable } = await import("../src/applicable")
     const realFetch = globalThis.fetch
-    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as typeof fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as unknown as typeof fetch
     try {
       const ch = r("channel", "owner", 1, { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }, "ch1")
       const sc = r("shape_schema", "owner", 2, { target: "request", variant: "gap", inputs: ["gap"], context: ["capabilityObservation"] })

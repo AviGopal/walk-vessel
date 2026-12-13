@@ -77,7 +77,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const normReason = (s: string): string => s.replace(/\s*\(row \d+\)/g, "").replace(/\bat seq \d+\b/g, "at seq")
   for (const r of [...pool].sort(bySeq)) {
     if (r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.request_ref !== undefined) { const k = JSON.stringify([r.unserved].flat().map((x) => normReason(String(x))).sort()); if (!told.has(k)) heldNew.add(r.id); told.add(k) }
-    else if (learned(r)) told.clear()
+    else if (learned(r) || informs(r)) told.clear()
   }
 
   const refs = (r: Row | undefined, k: string): string[] => [r?.[k]].flat().filter((x) => x !== undefined).map(String)
@@ -123,10 +123,11 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const producedDue = (target: string): boolean => rhythmDueOf(paced.get(target), pool.filter((x) => (x.shape === SHAPE.SELECTION && String(x.a).startsWith(`${SHAPE.PRODUCE}/${target}/`)) || x.shape === target))
   const rootRow = note.root === undefined ? undefined : byId.get(note.root)
   const stability = pool.filter((r) => r.shape === SHAPE.STABILITY).sort(bySeq).at(-1), stabilityOk = stability === undefined || stability.keeps_up === true
-  const vocab = declaredInputs(), isCleared = (u: string | undefined, seq: number, call?: unknown): boolean => u !== undefined && ((u === call && Boolean(vocab && u in vocab)) || pool.some((x) => x.seq > seq && x.role === SHAPE.DETECTOR && x.served === u))
+  const vocab = declaredInputs(), isCleared = (u: string | undefined, seq: number, call?: unknown): boolean => u !== undefined && ((u === call && Boolean(vocab && u in vocab)) || schemas.some((s) => String(s.target) === u && s.retired !== true) || pool.some((x) => x.seq > seq && x.role === SHAPE.DETECTOR && x.served === u))
   const callable = (r: Row): boolean => typeof (r.pointer as { type?: unknown } | undefined)?.type === "string" && String((r.pointer as { type: string }).type).trim() !== ""
-  const onThisRoot = (r: Row): boolean => note.shared?.has(r.id) !== true && (note.root === undefined || r.root === undefined || String(r.root) === note.root)
-  const lastZeroOutcomeSeq = pool.filter((r) => r.shape === SHAPE.OUTCOME && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
+  const sameGap = (r: Row): boolean => rootRow !== undefined && rootRow.shape === "gap" && rootRow.gap_id !== undefined && r.shape === "gap" && r.role === rootRow.role && JSON.stringify(r.gap_id) === JSON.stringify(rootRow.gap_id)
+  const onThisRoot = (r: Row): boolean => note.shared?.has(r.id) !== true && (note.root === undefined || r.root === undefined || String(r.root) === note.root || sameGap(r) || (typeof r.root === "string" && (() => { const rr = byId.get(r.root); return rr !== undefined && sameGap(rr) })()))
+  const lastZeroOutcomeSeq = pool.filter((r) => (r.shape === SHAPE.OUTCOME || (r.role === SHAPE.PERSON && typeof r.r === "number" && r.r === 0)) && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
   const supersededTargets = new Set<string>(schemas.filter((s) => s.retired !== true).flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
   const activeDescSchemas = schemas.filter((s) => s.role === SHAPE.DESCRIBED && s.retired !== true && !supersededTargets.has(String(s.target ?? "")))
   const descProjTargets = new Set(activeDescSchemas.map((s) => String(s.target)))
@@ -134,9 +135,15 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const latestUngradedAnswer = pool.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && onThisRoot(r)).sort(bySeq).at(-1)
   const awaitingAnswerOutcome = latestUngradedAnswer !== undefined && !pool.some((x) => x.seq > latestUngradedAnswer.seq && (informs(x) || spoke(x) || isStallSignal(x) || (isCallAnswer(x, "answer") && !descProjTargets.has(String(x.shape))) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x))))
   const hasReadyRequest = ready.some((x) => String(x.target) === SHAPE.REQUEST)
+  const hasAnswerSchema = ready.some((x) => String(x.target) === "answer")
+  const hasReadyOtherProduce = ready.some((x) => x.role === SHAPE.OWNER && String(x.target) !== SHAPE.REQUEST && String(x.target) !== "answer" && !pending(x))
   const requests = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = requests[requests.length - 1]
-  const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x)) || informs(x)))
+  const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x)) || informs(x) || isStallSignal(x) || (x.shape === "answer" && x.next_act !== undefined && onThisRoot(x))))
   const declined = lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "" && lastReq.seq > lastZeroOutcomeSeq && !hasNewAfterLastReq
+  const deadlockDecline = declined && rootRow?.shape === "gap" && !hasAnswerSchema && !hasReadyOtherProduce
+  if (deadlockDecline && lastReq !== undefined) {
+    skipped.push({ id: lastReq.id, of: "request", unserved: ["request.none cannot settle a non-answer root; emit a call pointer to make progress"] })
+  }
   const declinedSeq = declined ? lastReq.seq : -1
   const descByInput = new Map<string, Row[]>(), ansSet = new Set(Object.values(answers)), ownerTargets = new Set(schemas.filter((s) => s.role === SHAPE.OWNER).map((s) => String(s.target)))
   const isValidOpenInput = (sh: string): boolean => SHAPE_ID_RE.test(sh) && !HEX_ID_RE.test(sh) && !NON_PROJECTABLE_INPUTS.has(sh) && !ownerTargets.has(sh) && !(vocab && sh in vocab) && !ansSet.has(sh)
@@ -168,8 +175,9 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const target = String(s.target)
     if (awaitingAnswerOutcome && !paced.has(target) && target !== "answer" && target !== SHAPE.OUTCOME && target !== SHAPE.DUE) return false
     if (target === "answer" && hasReadyRequest && !declined) return false
-    if (target === SHAPE.REQUEST && (declined || interpolateCands.length > 0)) return false
-    const unFails = pool.filter((f) => isUnservedFailure(f) && !isCleared(String(f.unserved), f.seq, f.call)), unParked = rootRow?.unserved === undefined && ((unFails.length > 0 && pool.some((r) => r.shape === SHAPE.REQUEST && r.seq > unFails[0]!.seq)) || Boolean(note.openCaps?.some((c) => pool.some((r) => r.shape === SHAPE.REQUEST && typeof r.none === "string" && r.none.includes(c)))))
+    if (target === SHAPE.REQUEST && ((declined && !deadlockDecline) || interpolateCands.length > 0)) return false
+    const unFails = pool.filter((f) => isUnservedFailure(f) && f.unserved !== "llm_completion" && !isCleared(String(f.unserved), f.seq, f.call))
+    const unParked = rootRow?.unserved === undefined && ((unFails.length > 0 && lastReq !== undefined && lastReq.seq > unFails[0]!.seq && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "") || Boolean(note.openCaps?.some((c) => lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.includes(c))))
     if ((rootRow?.shape === "gap" && rootRow?.category === "topology_expansion" && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST)) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
@@ -200,17 +208,18 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return []
   })
-  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "shapeProducers", "vesselRegistry", "vesselCapability"])
+  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "shapeProducers", "vesselRegistry", "vesselCapability", "git_status", "code_verify_typecheck"])
   const isStateChangingCall = (pt: string): boolean => pt !== "" && !READ_ONLY_CALLS.has(pt)
   const anyFailedCallIds = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.call_id === "string").map((f) => String(f.call_id)))
   const anyFailedSels = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.selection_ref === "string").map((f) => String(f.selection_ref)))
   const lastStateChangeSeq = pool.reduce((m, r) => {
+    if (learned(r)) return Math.max(m, r.seq)
     if (r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))) {
       const pt = String(r.pointer_type ?? startedOf.get(String(r.call_id))?.pointer_type ?? "")
       if (isStateChangingCall(pt)) return Math.max(m, r.seq)
     }
     return m
-  }, -1)
+  }, lastZeroOutcomeSeq)
   const answeredReadByKey = new Map<string, number>()
   for (const h of pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && r.kind === SHAPE.CALL && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))).sort(bySeq)) {
     if (h.seq <= lastStateChangeSeq) continue
@@ -227,7 +236,10 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const newsSince = (seq: number, also: (x: Row) => boolean = () => false, writeOnly = false): boolean => pool.some((x) => x.seq > seq && ((writeOnly ? stateChanged(x) : informs(x)) || learned(x) || also(x)))
   const settled = (k: string, also?: (x: Row) => boolean, writeOnly = false) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row), writeOnly)).at(-1)
   const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => {
-    const rawVs = await liveVessels(type), vs = extra.rhythm === true && rawVs.some((v) => !v.includes("@")) ? rawVs.filter((v) => !v.includes("@")) : rawVs
+    if (typeof ptr.vessel_id === "string" && ptr.vessel_id !== "") {
+      return [{ ...base, id: `${SHAPE.CALL}/${type}@${ptr.vessel_id}`, kind: SHAPE.CALL, pointer: ptr, vessel_id: ptr.vessel_id, ...extra }]
+    }
+    const rawVs = await liveVessels(type), vs = rawVs.some((v) => !v.includes("@")) ? rawVs.filter((v) => !v.includes("@")) : rawVs
     return vs.length <= 1
       ? [{ ...base, id: `${SHAPE.CALL}/${type}`, kind: SHAPE.CALL, pointer: ptr, ...(vs[0] ? { vessel_id: vs[0] } : {}), ...extra }]
       : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra }))
@@ -263,14 +275,24 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target)), ...Object.values(declaredConsumes() ?? {}).flat().map((e) => e.shape)].filter((x) => x !== SHAPE.REQUEST))
   const ownPool = pool.filter((r) => note.shared?.has(r.id) !== true).sort(bySeq), frontierRow = ownPool.filter((r) => madeShapes.has(String(r.shape))).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
   const chained = frontierRow === undefined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
+    if (type === "gap_recheck" && rootRow?.shape !== "gap") return []
     const id = `${SHAPE.CALL}/${type}`, binders = list.filter((x) => Object.keys(x.binds).length > 0), gates = list.filter((x) => Object.keys(x.binds).length === 0)
     if (askedIds.has(id) || [...askedIds].some((x) => x.startsWith(`${id}@`)) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
-    const src = binders.some((x) => x.shape === String(frontierRow.shape)) ? frontierRow : ownPool.filter((r) => binders.some((x) => x.shape === String(r.shape))).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
+    const binderMatches = (r: Row): boolean => binders.some((x) => x.shape === String(r.shape))
+    const citedSrc = gates.some((g) => g.shape === String(frontierRow.shape))
+      ? refs(frontierRow, "input_refs").map((ref) => byId.get(ref)).filter((r): r is Row => r !== undefined && binderMatches(r)).sort(bySeq).at(-1)
+        ?? (typeof frontierRow.tree === "string" ? ownPool.filter((r) => binderMatches(r) && r.tree === frontierRow.tree).at(-1) : undefined)
+      : undefined
+    const src = binderMatches(frontierRow) ? frontierRow : citedSrc ?? ownPool.filter(binderMatches).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
     const gateRows = src ? gates.map((g) => ownPool.filter((r) => r.shape === g.shape && r.seq > src.seq).at(-1)) : []
     if (!src || !be || !gateRows.every((lr) => lr !== undefined && lr.r !== 0)) return []
     const fields = Object.entries(be.binds).map(([k, from]) => [k, src[from]] as const); if (fields.some(([, v]) => v === undefined)) return []
     const pointer: Record<string, unknown> = { ...Object.fromEntries(fields), type }, { type: _t, ...args } = pointer
-    if (pool.some((x) => x.shape === SHAPE.SELECTION && (x.a === id || String(x.a ?? "").startsWith(`${id}@`)) && [frontierRow.id, src.id].includes(String((x.frontier as { id?: unknown } | undefined)?.id))) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
+    const transientOnlyFail = (sid: string): boolean => {
+      const fs = pool.filter((f) => f.shape === SHAPE.FAILURE && String(f.selection_ref) === sid && f.kind !== "skip")
+      return fs.length > 0 && fs.every((f) => f.blames !== "request" && f.refused === undefined && (f.status === 0 || f.status === 408 || f.status === 429 || f.status === 502 || f.status === 503 || f.status === 504))
+    }
+    if (pool.some((x) => x.shape === SHAPE.SELECTION && (x.a === id || String(x.a ?? "").startsWith(`${id}@`)) && [frontierRow.id, src.id].includes(String((x.frontier as { id?: unknown } | undefined)?.id)) && !transientOnlyFail(x.id)) || !(await exists(type)) || (vocab !== undefined && callProblem(vocab, type, args) !== undefined) || unmet(type, pointer).length > 0) return []
     return expandCall(type, pointer, { reads: [...new Set([String(src.shape), ...gates.map((g) => g.shape)])], frontier: { id: frontierRow.id, shape: String(frontierRow.shape) }, consumed_refs: [...new Set([src.id, frontierRow.id, ...gateRows.map((g) => g!.id)])] })
   }))
 
@@ -376,18 +398,18 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       const lastSeq = answeredRuns.get(JSON.stringify(calls.map((c, k) => callKey(c.shape, bs[k].value))))
       if (lastSeq !== undefined && (multiTuple || !pool.some((x) => x.seq > lastSeq && takesIn(r)(x)))) return true
     }
-    const stepCalls: Array<{ output?: unknown }> = [], stepSeqs: number[] = []
+    const stepCalls: Array<{ output: unknown; call_id: string }> = [], stepSeqs: number[] = []
     for (const c of calls) {
       if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
         const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref) : undefined
         if (!hit) return false
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out })
+        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
       } else {
         const b = bind(c.pointer, { sig: { in: tup }, calls: stepCalls })
         if (b.unbound.length > 0) return false
         const hit = endedLeafByKey.get(callKey(c.shape, b.value))
         if (!hit) return false
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out })
+        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
       }
     }
     return stepSeqs.length > 0 && (multiTuple || !pool.some((x) => x.seq > Math.min(...stepSeqs) && takesIn(r)(x)))
