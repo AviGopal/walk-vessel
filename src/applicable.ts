@@ -81,6 +81,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }
 
   const refs = (r: Row | undefined, k: string): string[] => [r?.[k]].flat().filter((x) => x !== undefined).map(String)
+  const lastEndStallSeq = pool.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL).reduce((m, r) => Math.max(m, r.seq), -1)
   const graded = new Set(pool.filter((r) => r.shape === SHAPE.OUTCOME).flatMap((o) => [...refs(o, "input_refs"), ...refs(o, "evidence_refs")].filter((id) => o.role === SHAPE.PERSON || Number(o.r) === 0 || refs(o, "input_refs").some((x) => !new Set([id, ...refs(byId.get(id), "input_refs")]).has(x)))))
   const seen = (s: Row) => {
     const target = String(s.target), entries = [s.inputs, s.context ?? []].flat(), older = new Set<string>()
@@ -93,7 +94,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     const takes = (r: Row): boolean => entries.some((e) => entryMatches(r, e) && Object.entries(((typeof e === "object" && e !== null ? (e as { where?: unknown }).where : undefined) ?? {}) as Record<string, unknown>).every(([k, v]) => fieldMeets(r, k, v)))
     return (r: Row | undefined): boolean => r !== undefined && r.shape !== SHAPE.INFRA_WINDOW && entries.some((e) => entryMatches(r, e)) && !older.has(r.id) &&
-      !(r.role === SHAPE.WALK && BOOKKEEPING.has(r.shape) && !informs(r) && !spoke(r) && !heldNew.has(r.id) && !(r.shape === SHAPE.FAILURE && r.kind === SHAPE.STALL && r.selection_ref === undefined && takes(r)))
+      !(r.role === SHAPE.WALK && BOOKKEEPING.has(r.shape) && !informs(r) && !spoke(r) && !heldNew.has(r.id) && !(r.shape === SHAPE.FAILURE && r.kind === SHAPE.STALL && r.selection_ref === undefined && r.seq > lastEndStallSeq && takes(r)))
   }
   const endedProd = new Set(pool.filter((h) => h.shape === SHAPE.HOP && h.phase === ENDED && h.kind === SHAPE.PRODUCE).map((h) => String(h.selection_ref)))
   const failedProd = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && f.ends === undefined).map((f) => String(f.selection_ref)))
@@ -131,19 +132,13 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const supersededTargets = new Set<string>(schemas.filter((s) => s.retired !== true).flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
   const activeDescSchemas = schemas.filter((s) => s.role === SHAPE.DESCRIBED && s.retired !== true && !supersededTargets.has(String(s.target ?? "")))
   const descProjTargets = new Set(activeDescSchemas.map((s) => String(s.target)))
-  const isStallSignal = (x: Row): boolean => x.shape === SHAPE.FAILURE && x.kind === SHAPE.STALL && x.selection_ref === undefined
+  const isStallSignal = (x: Row): boolean => x.shape === SHAPE.FAILURE && x.kind === SHAPE.STALL && x.selection_ref === undefined && x.seq > lastEndStallSeq
   const latestUngradedAnswer = pool.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && onThisRoot(r)).sort(bySeq).at(-1)
   const awaitingAnswerOutcome = latestUngradedAnswer !== undefined && !pool.some((x) => x.seq > latestUngradedAnswer.seq && (informs(x) || spoke(x) || isStallSignal(x) || (isCallAnswer(x, "answer") && !descProjTargets.has(String(x.shape))) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x))))
   const hasReadyRequest = ready.some((x) => String(x.target) === SHAPE.REQUEST)
-  const hasAnswerSchema = ready.some((x) => String(x.target) === "answer")
-  const hasReadyOtherProduce = ready.some((x) => x.role === SHAPE.OWNER && String(x.target) !== SHAPE.REQUEST && String(x.target) !== "answer" && !pending(x))
   const requests = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = requests[requests.length - 1]
   const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x)) || informs(x) || isStallSignal(x) || (x.shape === "answer" && x.next_act !== undefined && onThisRoot(x))))
   const declined = lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "" && lastReq.seq > lastZeroOutcomeSeq && !hasNewAfterLastReq
-  const deadlockDecline = declined && rootRow?.shape === "gap" && !hasAnswerSchema && !hasReadyOtherProduce
-  if (deadlockDecline && lastReq !== undefined) {
-    skipped.push({ id: lastReq.id, of: "request", unserved: ["request.none cannot settle a non-answer root; emit a call pointer to make progress"] })
-  }
   const declinedSeq = declined ? lastReq.seq : -1
   const descByInput = new Map<string, Row[]>(), ansSet = new Set(Object.values(answers)), ownerTargets = new Set(schemas.filter((s) => s.role === SHAPE.OWNER).map((s) => String(s.target)))
   const isValidOpenInput = (sh: string): boolean => SHAPE_ID_RE.test(sh) && !HEX_ID_RE.test(sh) && !NON_PROJECTABLE_INPUTS.has(sh) && !ownerTargets.has(sh) && !(vocab && sh in vocab) && !ansSet.has(sh)
@@ -175,7 +170,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const target = String(s.target)
     if (awaitingAnswerOutcome && !paced.has(target) && target !== "answer" && target !== SHAPE.OUTCOME && target !== SHAPE.DUE) return false
     if (target === "answer" && hasReadyRequest && !declined) return false
-    if (target === SHAPE.REQUEST && ((declined && !deadlockDecline) || interpolateCands.length > 0)) return false
+    if (target === SHAPE.REQUEST && (declined || interpolateCands.length > 0)) return false
     const unFails = pool.filter((f) => isUnservedFailure(f) && f.unserved !== "llm_completion" && !isCleared(String(f.unserved), f.seq, f.call))
     const unParked = rootRow?.unserved === undefined && ((unFails.length > 0 && lastReq !== undefined && lastReq.seq > unFails[0]!.seq && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "") || Boolean(note.openCaps?.some((c) => lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.includes(c))))
     if ((rootRow?.shape === "gap" && rootRow?.category === "topology_expansion" && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST)) return false
