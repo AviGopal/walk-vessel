@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: MIT
-export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number>; ms?: number }
+export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number>; ms?: number; ig?: number }
+
+const digamma = (x: number): number => {
+  let v = x, r = 0
+  while (v < 6) { r -= 1 / v; v += 1 }
+  const inv = 1 / v, inv2 = inv * inv
+  return r + Math.log(v) - 0.5 * inv - inv2 * (1 / 12 - inv2 * (1 / 120 - inv2 / 252))
+}
+
+const h2 = (p: number): number => p <= 0 || p >= 1 ? 0 : -(p * Math.log(p) + (1 - p) * Math.log(1 - p))
+
+export const betaIg = (a: number, b: number): number => {
+  if (!(a > 0 && b > 0)) return 0
+  const s = a + b, p = a / s, ps = digamma(s + 1)
+  const expectedH = -(a / s) * (digamma(a + 1) - ps) - (b / s) * (digamma(b + 1) - ps)
+  return Math.max(0, h2(p) - expectedH)
+}
 
 export const pick = (seed: number, n: number): number => {
   let t = Math.imul((seed ^ 0x9e3779b9) | 0, 0x85ebca6b)
@@ -23,11 +39,38 @@ export const draw = (seed: number, posts: Post[], scales?: number[]): number => 
     }
   }
   const beta = (a: number, b: number): number => { const x = gamma(a); return x / (x + gamma(b)) }
-  let best = 0, bestVal = -Infinity
-  for (let i = 0; i < posts.length; i++) {
-    const sc = scales?.[i], mult = sc !== undefined && Number.isFinite(sc) && sc > 0 ? sc : 1
-    const v = beta(posts[i]!.alpha, posts[i]!.beta) * mult
-    if (v > bestVal) { bestVal = v; best = i }
+  const n = posts.length, M = 16
+  const mults = posts.map((_, i) => { const sc = scales?.[i]; return sc !== undefined && Number.isFinite(sc) && sc > 0 ? sc : 1 })
+  const hasUnlockIg = posts.some((p) => typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0)
+  if (!hasUnlockIg) {
+    let best = 0, bestVal = -Infinity
+    for (let i = 0; i < n; i++) {
+      const v = beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      if (v > bestVal) { bestVal = v; best = i }
+    }
+    return best
+  }
+  const sums = new Float64Array(n)
+  let maxSum = 0
+  for (let m = 0; m < M; m++) {
+    let mMax = -Infinity
+    for (let i = 0; i < n; i++) {
+      const v = beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      sums[i] += v
+      if (v > mMax) mMax = v
+    }
+    maxSum += mMax
+  }
+  const muStar = maxSum / M
+  let best = 0, bestRatio = Infinity, bestIg = -Infinity
+  for (let i = 0; i < n; i++) {
+    const p = posts[i]!, delta = Math.max(0, muStar - sums[i]! / M)
+    const extraIg = typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0 ? p.ig : 0
+    const ig = betaIg(p.alpha, p.beta) + extraIg
+    const ratio = (delta * delta) / Math.max(1e-12, ig)
+    if (ratio < bestRatio - 1e-12 || (Math.abs(ratio - bestRatio) <= 1e-12 && ig > bestIg)) {
+      bestRatio = ratio; bestIg = ig; best = i
+    }
   }
   return best
 }

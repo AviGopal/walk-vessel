@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 import type { Skipped } from "./applicable"
-import { type Scope, type Source, bind } from "./bind"
+import { type Scope, type Source, bind, scopeMeetsWhen } from "./bind"
 import { DISCOVERY_URL, KEY, ROUTE, SHAPE, VESSEL_ID } from "./config"
 import { callProblem } from "./inputs"
 
 export const MAX_RUN_DEPTH = 4, STARTED = "started", ENDED = "ended", READ_AGAIN_MS = 2_000, READ_WAIT_MS = 60_000
 export type Row = { shape: string; id: string; seq: number; [k: string]: unknown }
-export type Inner = { shape: string; pointer: Record<string, unknown> }
+export type Inner = { shape: string; pointer: Record<string, unknown>; when?: Record<string, unknown> }
 export type ChildTemplate = { calls: Inner[]; inputs?: Array<Row | undefined> }
 export type Consume = { shape: string; binds: Record<string, string> }
 export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; targets?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number; vessel_id?: string; consumed_refs?: string[] }
@@ -199,6 +199,10 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
 const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, sel: Row, pool: string[], children: Record<string, ChildTemplate> | undefined, depth: number): Promise<{ ok: boolean; output?: unknown; transientCalleeFailure?: boolean }> => {
   let lastOutput: unknown
   for (const inner of calls) {
+    if (inner.when !== undefined && !scopeMeetsWhen(scope, inner.when)) {
+      scope.calls.push({ output: undefined, call_id: "" })
+      continue
+    }
     const callId = crypto.randomUUID(), b = bind(inner.pointer, scope)
     if (b.unbound.length > 0) { await writeRow({ shape: SHAPE.FAILURE, kind: "unbound", selection_ref: sel.id, template_ref: templateId, unbound: b.unbound, body: `unbound ${b.unbound.map((p) => `{{ ${p} }}`).join(", ")}: no such field in this run`, input_refs: [sel.id] }); return { ok: false } }
     const args = b.value as Record<string, unknown>

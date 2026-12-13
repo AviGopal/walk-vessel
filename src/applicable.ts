@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type Scope, bind, inputTuplesOf, inputsOf, placeholders, repoOf } from "./bind"
+import { type Scope, bind, inputTuplesOf, inputsOf, placeholders, repoOf, scopeMeetsWhen } from "./bind"
 import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists, liveVessels } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { callProblem, shownValue } from "./inputs"
@@ -254,7 +254,9 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return { leaves, invalid, refs: refsOut }
   }
-  const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[])) }
+  const sigWhereOf = (r: Row): Array<Record<string, unknown> | null> | undefined => Array.isArray((r.sig as { where?: unknown } | undefined)?.where) ? (r.sig as { where: Array<Record<string, unknown> | null> }).where : undefined
+  const hasActiveWhere = (r: Row): boolean => { const w = sigWhereOf(r); return Array.isArray(w) && w.some((g) => g !== null && typeof g === "object" && Object.keys(g).length > 0) }
+  const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[]), sigWhereOf(ch)) }
   const buildChildren = (refsSet: ReadonlySet<string>): Record<string, ChildTemplate> | undefined => { if (refsSet.size === 0) return undefined; const out = Object.create(null) as Record<string, ChildTemplate>; for (const ref of refsSet) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }; return Object.keys(out).length > 0 ? out : undefined }
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
@@ -315,7 +317,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }))
   const inputTuples = templates.map((r) => {
     const sig = r.sig as { in: string[] }
-    return note.root === undefined ? [[]] : inputTuplesOf(pool, note.root, sig.in, VESSEL_ID, repoOf(r.calls as Inner[]))
+    return note.root === undefined ? [[]] : inputTuplesOf(pool, note.root, sig.in, VESSEL_ID, repoOf(r.calls as Inner[]), sigWhereOf(r))
   })
   const childrenOf = templates.map((_r, i): Record<string, ChildTemplate> | undefined => buildChildren(walked[i].refs))
   const unboundIn = (calls: Inner[], scopeIn: Array<Row | undefined>, seenSet: ReadonlySet<string>, depth: number): string[] => {
@@ -329,8 +331,12 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const unboundByTuple = templates.map((r, i) => inputTuples[i].map((tup) => unboundIn(r.calls as Inner[], tup, new Set([r.id]), 0)))
   templates.forEach((r, i) => {
     const sig = r.sig as { in: string[] }
-    const allUnbound = inputTuples[i].length === 0 ? unboundIn(r.calls as Inner[], inputsOf(pool, note.root ?? "", sig.in, VESSEL_ID, repoOf(r.calls as Inner[])), new Set([r.id]), 0) : (unboundByTuple[i].some((u) => u.length === 0) ? [] : unboundByTuple[i][0] ?? [])
-    const why = [...unserved[i], ...allUnbound.map((p) => `unbound {{ ${p} }}: this request has no such field`)]
+    if (inputTuples[i]!.length === 0 && hasActiveWhere(r)) {
+      if (unserved[i]!.length > 0) skipped.push({ id: r.id, unserved: unserved[i]!, ...(refsOfReasons(unserved[i]!).length > 0 ? { against_refs: refsOfReasons(unserved[i]!) } : {}) })
+      return
+    }
+    const allUnbound = inputTuples[i]!.length === 0 ? unboundIn(r.calls as Inner[], inputsOf(pool, note.root ?? "", sig.in, VESSEL_ID, repoOf(r.calls as Inner[]), sigWhereOf(r)), new Set([r.id]), 0) : (unboundByTuple[i]!.some((u) => u.length === 0) ? [] : unboundByTuple[i]![0] ?? [])
+    const why = [...unserved[i]!, ...allUnbound.map((p) => `unbound {{ ${p} }}: this request has no such field`)]
     if (why.length > 0) skipped.push({ id: r.id, unserved: why, ...(allUnbound.length > 0 ? { unbound: allUnbound } : {}), ...(refsOfReasons(why).length > 0 ? { against_refs: refsOfReasons(why) } : {}) })
   })
   const takesIn = (r: Row) => { const s = new Set((r.sig as { in: string[] }).in); return (x: Row): boolean => s.has(x.shape) && x.role !== SHAPE.WALK }
@@ -386,15 +392,22 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       else if (failed.length === 0 && (multiTuple || !pool.some((x) => x.seq > last.seq && takesIn(r)(x)))) return true
     }
     const calls = r.calls as Inner[]; if (calls.length === 0) return false
-    const b0 = bind(calls[0].pointer, { sig: { in: tup }, calls: [] })
-    if (b0.unbound.length === 0 && settled(callKey(calls[0].shape, b0.value), takesIn(r)) !== undefined) return true
-    const bs = calls.map((c) => bind(c.pointer, { sig: { in: tup }, calls: [] }))
-    if (!bs.some((b) => b.unbound.length > 0)) {
-      const lastSeq = answeredRuns.get(JSON.stringify(calls.map((c, k) => callKey(c.shape, bs[k].value))))
-      if (lastSeq !== undefined && (multiTuple || !pool.some((x) => x.seq > lastSeq && takesIn(r)(x)))) return true
+    const hasWhen = calls.some((c) => c.when !== undefined)
+    if (!hasWhen) {
+      const b0 = bind(calls[0].pointer, { sig: { in: tup }, calls: [] })
+      if (b0.unbound.length === 0 && settled(callKey(calls[0].shape, b0.value), takesIn(r)) !== undefined) return true
+      const bs = calls.map((c) => bind(c.pointer, { sig: { in: tup }, calls: [] }))
+      if (!bs.some((b) => b.unbound.length > 0)) {
+        const lastSeq = answeredRuns.get(JSON.stringify(calls.map((c, k) => callKey(c.shape, bs[k].value))))
+        if (lastSeq !== undefined && (multiTuple || !pool.some((x) => x.seq > lastSeq && takesIn(r)(x)))) return true
+      }
     }
     const stepCalls: Array<{ output: unknown; call_id: string }> = [], stepSeqs: number[] = []
     for (const c of calls) {
+      if (c.when !== undefined && !scopeMeetsWhen({ sig: { in: tup }, calls: stepCalls }, c.when)) {
+        stepCalls.push({ output: undefined, call_id: "" })
+        continue
+      }
       if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
         const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref) : undefined
         if (!hit) return false

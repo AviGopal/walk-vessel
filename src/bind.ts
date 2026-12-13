@@ -57,20 +57,65 @@ const matchPoolRow = (poolById: Map<string, Row>, root: string, walk: string) =>
   }
   return false
 }
-export const inputsOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string): Array<Row | undefined> => {
+export const getByDotPath = (obj: unknown, path: string): unknown => {
+  const keys = steps(path)
+  if (keys.length === 0) return undefined
+  let cur: unknown = obj
+  for (const k of keys) {
+    if (typeof cur !== "object" || cur === null || !Object.hasOwn(cur, k)) return undefined
+    cur = (cur as Record<string, unknown>)[k]
+  }
+  return cur
+}
+
+const valMatches = (actual: unknown, expected: unknown): boolean => {
+  if (expected === null) return actual === undefined || actual === null
+  if (Array.isArray(expected)) return expected.some((v) => JSON.stringify(actual) === JSON.stringify(v))
+  return actual !== undefined && JSON.stringify(actual) === JSON.stringify(expected)
+}
+
+export const meetsGuard = (row: unknown, guard: Record<string, unknown> | null | undefined): boolean => {
+  if (!guard || typeof guard !== "object" || Array.isArray(guard)) return true
+  for (const [k, expected] of Object.entries(guard)) {
+    if (!valMatches(getByDotPath(row, k), expected)) return false
+  }
+  return true
+}
+
+export const scopeMeetsWhen = (scope: Scope, when: Record<string, unknown> | undefined): boolean => {
+  if (!when || typeof when !== "object" || Array.isArray(when)) return true
+  for (const [path, expected] of Object.entries(when)) {
+    const keys = steps(path)
+    if (keys.length < 3 || !((keys[0] === "sig" && keys[1] === "in") || keys[0] === "calls")) return false
+    const isSig = keys[0] === "sig", idx = isSig ? keys[2] : keys[1]
+    if (!/^\d+$/.test(idx)) return false
+    const head = isSig ? scope.sig.in[Number(idx)] : scope.calls[Number(idx)], rest = keys.slice(isSig ? 3 : 2)
+    let cur: unknown = head
+    for (const k of rest) {
+      if (typeof cur !== "object" || cur === null || !Object.hasOwn(cur, k)) { cur = undefined; break }
+      cur = (cur as Record<string, unknown>)[k]
+    }
+    if (!valMatches(cur, expected)) return false
+  }
+  return true
+}
+
+export const inputsOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string, sigWhere?: Array<Record<string, unknown> | null>): Array<Row | undefined> => {
   const poolById = new Map(pool.map((r) => [r.id, r]))
-  return sigIn.map((shape) => {
-    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && matchPoolRow(poolById, root, walk)(r)).sort((a, b) => a.seq - b.seq)
+  return sigIn.map((shape, idx) => {
+    const guard = Array.isArray(sigWhere) ? sigWhere[idx] : undefined
+    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && matchPoolRow(poolById, root, walk)(r) && meetsGuard(r, guard)).sort((a, b) => a.seq - b.seq)
     const rows = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(rows.map((r) => r.repo).filter((x) => typeof x === "string"))
     return repos.size <= 1 ? rows.at(-1) : repo === undefined ? undefined : rows.filter((r) => r.repo === repo).at(-1)
   })
 }
-export const inputTuplesOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string): Array<Array<Row | undefined>> => {
+export const inputTuplesOf = (pool: Row[], roots: string | string[], sigIn: string[], walk: string, repo?: string, sigWhere?: Array<Record<string, unknown> | null>): Array<Array<Row | undefined>> => {
   if (sigIn.length === 0) return [[]]
   const poolById = new Map(pool.map((r) => [r.id, r]))
   const slots: Row[][] = []
-  for (const shape of sigIn) {
-    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && matchPoolRow(poolById, root, walk)(r)).sort((a, b) => a.seq - b.seq)
+  for (let idx = 0; idx < sigIn.length; idx++) {
+    const shape = sigIn[idx]!, guard = Array.isArray(sigWhere) ? sigWhere[idx] : undefined
+    const of = (root: string): Row[] => pool.filter((r) => r.shape === shape && matchPoolRow(poolById, root, walk)(r) && meetsGuard(r, guard)).sort((a, b) => a.seq - b.seq)
     const raw = [roots].flat().map(of).find((rs) => rs.length > 0) ?? [], repos = new Set(raw.map((r) => r.repo).filter((x) => typeof x === "string"))
     const filtered = repos.size <= 1 ? raw : repo === undefined ? [] : raw.filter((r) => r.repo === repo)
     if (filtered.length === 0) return []
