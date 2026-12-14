@@ -185,20 +185,48 @@ export const UNREAD: Record<string, string[]> = { [SHAPE.SELECTION]: ["cands", "
 type Clock = { rows?: number; ms?: number; ends?: number; maxHopsNoProgress?: number }
 const bySeq = (a: Row, b: Row): number => a.seq - b.seq
 const NON_PROGRESS = new Set<string>([...BOOKKEEPING, SHAPE.REQUEST, SHAPE.OUTCOME, SHAPE.DUE])
+const EXPLORATORY_CALLS = new Set([
+  "code_read", "code_read_lines", "code_grep", "code_search", "code_files",
+  "code_find_function", "code_find_import", "fs_read", "git_status",
+  "record_read", "record_summary", "posterior", "target_inspect", "target_probe",
+  "shapeDescriptions", "shapeProducers", "vesselRegistry", "vesselList", "conceptSearch",
+])
+const EXPLORATORY_SHAPES = new Set([
+  "codeReadResult", "codeGrepResult", "codeSearchResult", "codeFilesResult",
+  "codeFindFunctionResult", "codeFindImportResult", "fileContent", "gitStatus",
+  "recordReadResult", "recordSummary", "posteriorResult", "targetDescriptor", "probeObservation",
+])
 const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: number } => {
   const seenShapes = new Set<string>([String(root.shape)]), seenCommits = new Set<string>()
-  let lastRealSeq = root.seq, lastSeq = root.seq
+  const startedPtByCall = new Map<string, string>(), startedPtBySel = new Map<string, string>()
+  for (const r of mine) {
+    if (r.shape === SHAPE.HOP && r.phase === "started" && typeof r.call_id === "string" && typeof r.pointer_type === "string") {
+      startedPtByCall.set(r.call_id, r.pointer_type)
+      if (typeof r.selection_ref === "string") startedPtBySel.set(r.selection_ref, r.pointer_type)
+    } else if (r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && typeof r.a === "string" && r.a.startsWith("call/")) {
+      const tool = r.a.slice(5).split("@")[0] ?? ""
+      if (tool) startedPtBySel.set(r.id, tool)
+    }
+  }
+  let lastRealSeq = root.seq, lastSeq = root.seq, seenExploratory = false
   for (const r of mine) {
     if (r.id === root.id) continue
     if (said(r)) { lastSeq = Math.max(lastSeq, r.seq); continue }
     const sh = String(r.shape ?? "")
     if (NON_PROGRESS.has(sh)) continue
     const exo = r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED
-    const firstShape = !seenShapes.has(sh)
-    seenShapes.add(sh)
     const ck = typeof r.commit === "string" && r.commit !== "" ? `c:${r.commit}` : typeof r.tree === "string" && r.tree !== "" ? `t:${r.tree}` : ""
     const newTree = ck !== "" && !seenCommits.has(ck) && seenCommits.size < 6
     if (newTree) seenCommits.add(ck)
+    const callTool = (typeof r.call_id === "string" ? startedPtByCall.get(r.call_id) : undefined)
+      ?? (typeof r.selection_ref === "string" ? startedPtBySel.get(r.selection_ref) : undefined)
+    const isExploratory = !exo && !newTree && (EXPLORATORY_SHAPES.has(sh) || (callTool !== undefined && EXPLORATORY_CALLS.has(callTool)))
+    let firstShape = !seenShapes.has(sh)
+    seenShapes.add(sh)
+    if (isExploratory && firstShape) {
+      if (!seenExploratory) seenExploratory = true
+      else firstShape = false
+    }
     const milestone = sh === "answer" || sh === "gitLand" || sh === "gapObservation" || sh === SHAPE.ACTIVITY_TEMPLATE || sh === SHAPE.SHAPE_SCHEMA
     if (exo || firstShape || newTree || milestone) { lastRealSeq = Math.max(lastRealSeq, r.seq); lastSeq = Math.max(lastSeq, r.seq) }
   }
