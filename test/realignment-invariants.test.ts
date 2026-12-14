@@ -554,4 +554,33 @@ describe("realignment invariants in walk-vessel", () => {
     const f502 = { shape: "failure", id: "f-502", seq: 5, role: "walk", root: ask.id, selection_ref: s1.id, status: 502, blames: "callee" }
     expect(stalls([stallRule], [{ root: ask, rows: [ask, s1, f502] }], [], 500, Date.now())).toEqual([])
   })
+
+  test("[MUST-FAIL] passive exposure row does not wake answered, declined, or no_progress-stalled person roots, and detector novelty roots gate uiViewState/uiView_write", async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { applicable } = await import("../src/applicable")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const reqSchema = { shape: "shape_schema", id: "ss-req", seq: 2, role: "owner", target: "request", inputs: ["world_changed"] }
+    const ansSchema = { shape: "shape_schema", id: "ss-ans", seq: 3, role: "owner", target: "answer", inputs: ["world_changed"] }
+    const ask = { shape: "world_changed", id: "w-person", seq: 4, role: "person", what: "explain" }
+    const reqDecl = { shape: "request", id: "rq-1", seq: 5, role: "described", root: ask.id, none: "answered" }
+    const ans = { shape: "answer", id: "ans-1", seq: 6, role: "described", root: ask.id, text: "done", input_refs: [ask.id] }
+    const exp = { shape: "exposure", id: "exp-1", seq: 7, role: "person", shown: [{ id: ans.id, shape: "answer" }], input_refs: [ask.id, ans.id] }
+
+    const answeredCands = await applicable([ch, reqSchema, ansSchema, ask, reqDecl, ans, exp], [], Date.now(), { root: ask.id, awaits: false })
+    expect(answeredCands.map((c) => c.id)).not.toContain("produce/request/ch1")
+
+    const stallEnd = { shape: "failure", id: "f-np", seq: 8, role: "walk", root: ask.id, ends: "stall", reason: "no_progress" }
+    const expAfterStall = { shape: "exposure", id: "exp-2", seq: 9, role: "person", shown: [{ id: ask.id, shape: "world_changed" }], input_refs: [ask.id] }
+    const stalledCands = await applicable([ch, reqSchema, ask, stallEnd, expAfterStall], [], Date.now(), { root: ask.id, awaits: false })
+    expect(stalledCands.map((c) => c.id)).toEqual(["wait-for"])
+
+    const detAsk = { shape: "world_changed", id: "w-det", seq: 10, role: "detector", bound_shape: "hz_feed", what: "updated" }
+    const uiReq = { shape: "request", id: "rq-ui", seq: 11, role: "described", root: detAsk.id, pointer: { type: "uiView_write", region: "landing" } }
+    const detCands = await applicable([ch, reqSchema, detAsk, uiReq], [], Date.now(), { root: detAsk.id })
+    expect(detCands.map((c) => c.id)).not.toContain("call/uiView_write")
+  })
 })

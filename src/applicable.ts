@@ -72,7 +72,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const NON_CALL_DESCRIBED = new Set<string>([SHAPE.REQUEST, SHAPE.SHAPE_SCHEMA, SHAPE.ACTIVITY_TEMPLATE, "answer", SHAPE.OUTCOME, SHAPE.DUE])
   const isCallAnswer = (r: Row, target?: string): boolean => (r.role === SHAPE.WALK && r.shape !== SHAPE.HOP && typeof r.call_id === "string") || (r.role === SHAPE.DESCRIBED && !NON_CALL_DESCRIBED.has(String(r.shape)) && r.shape !== target)
   const readable = new Set(schemas.flatMap((x) => [x.inputs, x.context ?? []].flat().filter((e) => !answersACall(e)).map(shapeOf)))
-  const learned = (r: Row): boolean => r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && readable.has(String(r.shape)) && note.shared?.has(r.id) !== true
+  const isPassiveObservation = (r: Row): boolean => r.shape === "exposure" || r.shape === "horizonObservation"
+  const learned = (r: Row): boolean => r.role !== SHAPE.WALK && r.role !== SHAPE.DESCRIBED && !isPassiveObservation(r) && readable.has(String(r.shape)) && note.shared?.has(r.id) !== true
   const heldNew = new Set<string>(), told = new Set<string>()
   const normReason = (s: string): string => s.replace(/\s*\(row \d+\)/g, "").replace(/\bat seq \d+\b/g, "at seq")
   for (const r of [...pool].sort(bySeq)) {
@@ -131,7 +132,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const lastNoProgEndSeq = note.root === undefined || rootRow?.shape === SHAPE.ARM ? -1
     : pool.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL && r.reason === "no_progress" && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
   if (lastNoProgEndSeq >= 0) {
-    const woken = pool.some((x) => x.seq > lastNoProgEndSeq && ((onThisRoot(x) && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED) || (x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && installsRepoOrWalk([x], rootRow?.repo))))
+    const woken = pool.some((x) => x.seq > lastNoProgEndSeq && ((onThisRoot(x) && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x)) || (x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && installsRepoOrWalk([x], rootRow?.repo))))
     if (!woken) return idleNow ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [] } }] : []
   }
   const lastZeroOutcomeSeq = pool.filter((r) => (r.shape === SHAPE.OUTCOME || (r.role === SHAPE.PERSON && typeof r.r === "number" && r.r === 0)) && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
@@ -140,10 +141,10 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const descProjTargets = new Set(activeDescSchemas.map((s) => String(s.target)))
   const isStallSignal = (x: Row): boolean => x.shape === SHAPE.FAILURE && x.kind === SHAPE.STALL && x.selection_ref === undefined && x.seq > lastEndStallSeq
   const latestUngradedAnswer = pool.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && onThisRoot(r)).sort(bySeq).at(-1)
-  const awaitingAnswerOutcome = latestUngradedAnswer !== undefined && !pool.some((x) => x.seq > latestUngradedAnswer.seq && (informs(x) || spoke(x) || isStallSignal(x) || (isCallAnswer(x, "answer") && !descProjTargets.has(String(x.shape))) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x))))
+  const awaitingAnswerOutcome = latestUngradedAnswer !== undefined && !pool.some((x) => x.seq > latestUngradedAnswer.seq && (informs(x) || spoke(x) || isStallSignal(x) || (isCallAnswer(x, "answer") && !descProjTargets.has(String(x.shape))) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x))))
   const hasReadyRequest = ready.some((x) => String(x.target) === SHAPE.REQUEST)
   const requests = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = requests[requests.length - 1]
-  const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && onThisRoot(x)) || informs(x) || isStallSignal(x) || (x.shape === "answer" && x.next_act !== undefined && onThisRoot(x))))
+  const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || informs(x) || isStallSignal(x) || (x.shape === "answer" && x.next_act !== undefined && onThisRoot(x))))
   const declined = lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "" && lastReq.seq > lastZeroOutcomeSeq && !hasNewAfterLastReq
   const declinedSeq = declined ? lastReq.seq : -1
   const descByInput = new Map<string, Row[]>(), ansSet = new Set(Object.values(answers)), ownerTargets = new Set(schemas.filter((s) => s.role === SHAPE.OWNER).map((s) => String(s.target)))
@@ -209,7 +210,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return []
   })
-  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "shapeProducers", "vesselRegistry", "vesselCapability", "git_status", "code_verify_typecheck"])
+  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "human_surface:ui_view", "record_read", "record_summary", "target_inspect", "target_probe", "shapeProducers", "vesselRegistry", "vesselCapability", "git_status", "code_verify_typecheck"])
   const isStateChangingCall = (pt: string): boolean => pt !== "" && !READ_ONLY_CALLS.has(pt)
   const anyFailedCallIds = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.call_id === "string").map((f) => String(f.call_id)))
   const anyFailedSels = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.selection_ref === "string").map((f) => String(f.selection_ref)))
@@ -264,13 +265,26 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const hasActiveWhere = (r: Row): boolean => { const w = sigWhereOf(r); return Array.isArray(w) && w.some((g) => g !== null && typeof g === "object" && Object.keys(g).length > 0) }
   const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[]), sigWhereOf(ch)) }
   const buildChildren = (refsSet: ReadonlySet<string>): Record<string, ChildTemplate> | undefined => { if (refsSet.size === 0) return undefined; const out = Object.create(null) as Record<string, ChildTemplate>; for (const ref of refsSet) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }; return Object.keys(out).length > 0 ? out : undefined }
+  const DETECTOR_NOVELTY_BLOCKED = new Set([
+    "bounded_shell", "record_read", "record_summary", "posterior",
+    "human_surface:ui_view", "uiViewState", "uiView_write",
+    "renderPolicy", "renderPolicy_write", "uiQuestion", "uiQuestion_write", "human_input",
+  ])
+  const isBlockedOnDetectorNovelty = (type: string): boolean =>
+    DETECTOR_NOVELTY_BLOCKED.has(type)
+    || type.startsWith("fs_")
+    || type.startsWith("code_")
+    || type.startsWith("git_")
+    || type.startsWith("gap_")
+  const isDetectorNoveltyRoot = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
     const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey, undefined, isStateChangingCall(type))
     const dupReadSeq = READ_ONLY_CALLS.has(type) ? answeredReadByKey.get(asKey) : undefined
     const dupReason = prior === undefined && dupReadSeq !== undefined ? [`${type}: identical read already answered at seq ${dupReadSeq} with no intervening write; advance to the next step or emit {"none": "<why>"}`] : []
-    const gate = [...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
+    const repoGate = isDetectorNoveltyRoot && isBlockedOnDetectorNovelty(type) ? [`${type}: repository code changes require a gap or person request`] : []
+    const gate = [...repoGate, ...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
     if (served && !answered.has(r.id) && gate.length > 0) skipped.push({ id: r.id, unserved: gate, of: "request", ...(refsOfReasons(gate).length > 0 ? { against_refs: refsOfReasons(gate) } : {}) })
     return served && !answered.has(r.id) && gate.length === 0 ? expandCall(type, r.pointer as Record<string, unknown>, { from: r.id, reads: [r.shape], consumed_refs: [r.id] }) : []
   }))
