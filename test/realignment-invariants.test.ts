@@ -580,7 +580,60 @@ describe("realignment invariants in walk-vessel", () => {
 
     const detAsk = { shape: "world_changed", id: "w-det", seq: 10, role: "detector", bound_shape: "hz_feed", what: "updated" }
     const uiReq = { shape: "request", id: "rq-ui", seq: 11, role: "described", root: detAsk.id, pointer: { type: "uiView_write", region: "landing" } }
-    const detCands = await applicable([ch, reqSchema, detAsk, uiReq], [], Date.now(), { root: detAsk.id })
-    expect(detCands.map((c) => c.id)).not.toContain("call/uiView_write")
+    const { shapeAnswers, forgetDeclaredInputs } = await import("../src/calls")
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "shapeDescriptions") {
+        return Response.json({
+          shape_inputs: {
+            uiView_write: {
+              type: "object",
+              required: ["region"],
+              "x-mutates": true,
+              "x-requires-any": [{ role: "person" }, { role: "owner" }, { shape: "gap" }],
+              properties: { region: { type: "string" } },
+            },
+          },
+          shape_answers: { uiView_write: "uiViewState" },
+        })
+      }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    try {
+      await shapeAnswers()
+      const detCands = await applicable([ch, reqSchema, detAsk, uiReq], [], Date.now(), { root: detAsk.id })
+      expect(detCands.map((c) => c.id)).not.toContain("call/uiView_write")
+
+      const pAsk = { shape: "world_changed", id: "w-p2", seq: 12, role: "person", what: "update view" }
+      const pReq = { shape: "request", id: "rq-ui-p", seq: 13, role: "described", root: pAsk.id, pointer: { type: "uiView_write", region: "landing" } }
+      const pCands = await applicable([ch, reqSchema, pAsk, pReq], [], Date.now(), { root: pAsk.id })
+      expect(pCands.map((c) => c.id)).toContain("call/uiView_write")
+    } finally {
+      forgetDeclaredInputs()
+    }
+  })
+
+  test("[MUST-FAIL] anti-cheating: walk-vessel has zero tool-name blocklists and suppresses LLM self-verdict schemas", async () => {
+    const { readFileSync } = await import("node:fs")
+    const { join } = await import("node:path")
+    for (const f of ["applicable.ts", "calls.ts", "loop.ts", "bind.ts", "draw.ts"]) {
+      const src = readFileSync(join(import.meta.dir, "..", "src", f), "utf8")
+      expect(src).not.toMatch(/DETECTOR_NOVELTY_BLOCKED|READ_ONLY_CALLS|["'`](uiView_write|fs_edit|bounded_shell)["'`]/)
+    }
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { applicable } = await import("../src/applicable")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const selfVerdictSchema = {
+      shape: "shape_schema", id: "ss-lv", seq: 2, role: "owner", target: "self_grade_target",
+      inputs: ["gap"], schema: { type: "object", required: ["r"], properties: { r: { enum: [0, 1] } } },
+    }
+    const gap = { shape: "gap", id: "g-1", seq: 3, role: "detector", gap_id: "G1", status: "open" }
+    const cands = await applicable([ch, selfVerdictSchema, gap], [], Date.now(), { root: gap.id })
+    expect(cands.some((c) => c.id.startsWith("produce/self_grade_target"))).toBe(false)
   })
 })

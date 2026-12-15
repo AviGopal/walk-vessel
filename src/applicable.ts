@@ -12,7 +12,7 @@ const NON_PROJECTABLE_INPUTS = new Set<string>([
   "rhythm", "failure_rule", "infra_window", "hold_fact", "wait_bound", "stall_rule", "suite_bound",
   "interpolate", "produce", "llm_completion", "llmModelPolicy", "llmModelPolicy_write", "shapeDescriptions", "shapeProducers", "vesselCapability",
   "vesselEndpoint", "vesselHealth", "vesselList", "vesselRegistry", "conceptSearch", "capabilityObservation", "surface_watch", "target_watch",
-  "target_probe", "uiView_write", "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
+  "target_probe", "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
 ])
 const SHAPE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/, TARGET_ID_RE = /^[a-z][a-z0-9_]{2,63}$/, HEX_ID_RE = /^[0-9a-f]{16,}$/i
 const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape) : String(e)
@@ -136,8 +136,24 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     if (!woken) return idleNow ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [] } }] : []
   }
   const lastZeroOutcomeSeq = pool.filter((r) => (r.shape === SHAPE.OUTCOME || (r.role === SHAPE.PERSON && typeof r.r === "number" && r.r === 0)) && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
+  const betaUB95 = (a: number, b: number): number => {
+    const s = a + b
+    if (s <= 0) return 1
+    const m = a / s, v = (a * b) / (s * s * (s + 1))
+    return Math.min(1, m + 1.96 * Math.sqrt(Math.max(0, v)))
+  }
+  const isDecayedSchema = (s: Row): boolean => {
+    const st = s.own_stats as { n?: unknown; alpha?: unknown; beta?: unknown } | undefined
+    if (!st || typeof st.alpha !== "number" || typeof st.beta !== "number") return false
+    const n = typeof st.n === "number" ? st.n : Math.max(0, (st.alpha - 1) + (st.beta - 1))
+    return n >= 6 && betaUB95(st.alpha, st.beta) < 0.25
+  }
+  const isSelfVerdictSchema = (s: Row): boolean => {
+    const rProp = ((s.schema as { properties?: Record<string, unknown> } | undefined)?.properties?.r) as { enum?: unknown } | undefined
+    return Array.isArray(rProp?.enum) && rProp.enum.includes(0) && rProp.enum.includes(1)
+  }
   const supersededTargets = new Set<string>(schemas.filter((s) => s.retired !== true).flatMap((s) => [s.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
-  const activeDescSchemas = schemas.filter((s) => s.role === SHAPE.DESCRIBED && s.retired !== true && !supersededTargets.has(String(s.target ?? "")))
+  const activeDescSchemas = schemas.filter((s) => s.role === SHAPE.DESCRIBED && s.retired !== true && !supersededTargets.has(String(s.target ?? "")) && !isDecayedSchema(s))
   const descProjTargets = new Set(activeDescSchemas.map((s) => String(s.target)))
   const isStallSignal = (x: Row): boolean => x.shape === SHAPE.FAILURE && x.kind === SHAPE.STALL && x.selection_ref === undefined && x.seq > lastEndStallSeq
   const latestUngradedAnswer = pool.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && onThisRoot(r)).sort(bySeq).at(-1)
@@ -152,7 +168,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const isValidOpenTarget = (tgt: string): boolean => TARGET_ID_RE.test(tgt) && !NON_PROJECTABLE_INPUTS.has(tgt) && !ownerTargets.has(tgt) && tgt !== "world_changed" && !(vocab && tgt in vocab) && !ansSet.has(tgt)
   for (const s of ready) {
     const tgt = typeof s.target === "string" ? s.target.trim() : ""
-    if (s.role !== SHAPE.DESCRIBED || s.retired === true || !isValidOpenTarget(tgt) || supersededTargets.has(tgt)) continue
+    if (s.role !== SHAPE.DESCRIBED || s.retired === true || !isValidOpenTarget(tgt) || supersededTargets.has(tgt) || isDecayedSchema(s)) continue
     const inList = [s.inputs ?? []].flat().map(shapeOf).filter(Boolean)
     if (inList.length !== 1) continue
     const inShape = inList[0]!
@@ -173,7 +189,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   }))).flat()
 
   const produce = await Promise.all(ready.filter((s) => {
-    if (s.role === SHAPE.DESCRIBED) return false
+    if (s.role === SHAPE.DESCRIBED || isSelfVerdictSchema(s)) return false
     const target = String(s.target)
     if (awaitingAnswerOutcome && !paced.has(target) && target !== "answer" && target !== SHAPE.OUTCOME && target !== SHAPE.DUE) return false
     if (target === "answer" && hasReadyRequest && !declined) return false
@@ -210,8 +226,29 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     }
     return []
   })
-  const READ_ONLY_CALLS = new Set(["fs_read", "fs_list", "fs_stat", "code_read_lines", "code_search", "code_find_function", "code_find_import", "code_outline", "uiViewState", "human_surface:ui_view", "record_read", "record_summary", "target_inspect", "target_probe", "shapeProducers", "vesselRegistry", "vesselCapability", "git_status", "code_verify_typecheck"])
-  const isStateChangingCall = (pt: string): boolean => pt !== "" && !READ_ONLY_CALLS.has(pt)
+  const schemaMeta = (pt: string): Record<string, unknown> | undefined =>
+    vocab && typeof vocab[pt] === "object" && vocab[pt] !== null ? (vocab[pt] as Record<string, unknown>) : undefined
+  const isPureReadCall = (pt: string): boolean => {
+    const m = schemaMeta(pt)
+    return m !== undefined && (m["x-pure-read"] === true || (m["x-introspection"] === true && m["x-mutates"] !== true))
+  }
+  const isStateChangingCall = (pt: string): boolean => pt !== "" && !isPureReadCall(pt)
+  const epScopeRows = pool.filter((x) => onThisRoot(x) || (rootRow !== undefined && x.id === rootRow.id))
+  const unmetDeclaredScope = (pt: string): string[] => {
+    const reqAny = schemaMeta(pt)?.["x-requires-any"]
+    if (!Array.isArray(reqAny) || reqAny.length === 0) return []
+    const ok = reqAny.some((raw) => {
+      if (typeof raw !== "object" || raw === null) return false
+      const c = raw as { shape?: unknown; role?: unknown }
+      if (typeof c.shape !== "string") {
+        return typeof c.role === "string" && rootRow?.role === c.role
+      }
+      return epScopeRows.some((x) =>
+        x.shape === c.shape && (typeof c.role !== "string" || x.role === c.role),
+      )
+    })
+    return ok ? [] : [`${pt}: requires episode context matching ${JSON.stringify(reqAny)}`]
+  }
   const anyFailedCallIds = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.call_id === "string").map((f) => String(f.call_id)))
   const anyFailedSels = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && typeof f.selection_ref === "string").map((f) => String(f.selection_ref)))
   const lastStateChangeSeq = pool.reduce((m, r) => {
@@ -227,7 +264,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     if (h.seq <= lastStateChangeSeq) continue
     const st = startedOf.get(String(h.call_id))
     const pt = String(h.pointer_type ?? st?.pointer_type ?? "")
-    if (!READ_ONLY_CALLS.has(pt)) continue
+    if (!isPureReadCall(pt)) continue
     const sel = byId.get(String(h.selection_ref)), req = sel?.from ? byId.get(String(sel.from)) : undefined
     const ptr = (req?.pointer ?? {}) as Record<string, unknown>
     const rawArgs = Object.keys(ptr).length > 0 ? argsOf(ptr) : (st?.args as Record<string, unknown> | undefined)
@@ -265,26 +302,14 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const hasActiveWhere = (r: Row): boolean => { const w = sigWhereOf(r); return Array.isArray(w) && w.some((g) => g !== null && typeof g === "object" && Object.keys(g).length > 0) }
   const childInputsOf = (ch: Row): Array<Row | undefined> | undefined => { const s = Array.isArray((ch.sig as { in?: unknown } | undefined)?.in) ? (ch.sig as { in: string[] }).in : []; return note.root === undefined || s.length === 0 ? undefined : inputsOf(pool, note.root, s, VESSEL_ID, repoOf(ch.calls as Inner[]), sigWhereOf(ch)) }
   const buildChildren = (refsSet: ReadonlySet<string>): Record<string, ChildTemplate> | undefined => { if (refsSet.size === 0) return undefined; const out = Object.create(null) as Record<string, ChildTemplate>; for (const ref of refsSet) { const ch = byTplId.get(ref); if (ch) { const ci = childInputsOf(ch); out[ref] = { calls: ch.calls as Inner[], ...(ci ? { inputs: ci } : {}) } } }; return Object.keys(out).length > 0 ? out : undefined }
-  const DETECTOR_NOVELTY_BLOCKED = new Set([
-    "bounded_shell", "record_read", "record_summary", "posterior",
-    "human_surface:ui_view", "uiViewState", "uiView_write",
-    "renderPolicy", "renderPolicy_write", "uiQuestion", "uiQuestion_write", "human_input",
-  ])
-  const isBlockedOnDetectorNovelty = (type: string): boolean =>
-    DETECTOR_NOVELTY_BLOCKED.has(type)
-    || type.startsWith("fs_")
-    || type.startsWith("code_")
-    || type.startsWith("git_")
-    || type.startsWith("gap_")
-  const isDetectorNoveltyRoot = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
     const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey, undefined, isStateChangingCall(type))
-    const dupReadSeq = READ_ONLY_CALLS.has(type) ? answeredReadByKey.get(asKey) : undefined
+    const dupReadSeq = isPureReadCall(type) ? answeredReadByKey.get(asKey) : undefined
     const dupReason = prior === undefined && dupReadSeq !== undefined ? [`${type}: identical read already answered at seq ${dupReadSeq} with no intervening write; advance to the next step or emit {"none": "<why>"}`] : []
-    const repoGate = isDetectorNoveltyRoot && isBlockedOnDetectorNovelty(type) ? [`${type}: repository code changes require a gap or person request`] : []
-    const gate = [...repoGate, ...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
+    const scopeGate = unmetDeclaredScope(type)
+    const gate = [...scopeGate, ...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]
     if (served && !answered.has(r.id) && gate.length > 0) skipped.push({ id: r.id, unserved: gate, of: "request", ...(refsOfReasons(gate).length > 0 ? { against_refs: refsOfReasons(gate) } : {}) })
     return served && !answered.has(r.id) && gate.length === 0 ? expandCall(type, r.pointer as Record<string, unknown>, { from: r.id, reads: [r.shape], consumed_refs: [r.id] }) : []
   }))
@@ -333,7 +358,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const { leaves, invalid } = walked[i], shapes = [...new Set(leaves.map((c) => c.shape))], srv = await Promise.all(shapes.map(exists))
     const channelless = [...new Set(leaves.filter((c) => producedTargets.has(c.shape) && !(c.pointer as { via_ref?: unknown }).via_ref).map((c) => `${c.shape} (no channel)`))]
     const undeclared = vocab === undefined ? [] : [...new Set(leaves.filter((c) => !producedTargets.has(c.shape) && (vocab === null || !(c.shape in vocab))).map((c) => vocab === null ? `${c.shape}: the declared inputs could not be read, so no call is made` : `${c.shape}: no declared inputs`))]
-    return [...(invalid ? ["activity_template (invalid, cyclic, or max-depth template_ref)"] : []), ...shapes.filter((_, j) => !srv[j]), ...channelless, ...undeclared, ...new Set(leaves.flatMap((c) => unmet(c.shape, c.pointer)))]
+    return [...(invalid ? ["activity_template (invalid, cyclic, or max-depth template_ref)"] : []), ...shapes.filter((_, j) => !srv[j]), ...channelless, ...undeclared, ...new Set(leaves.flatMap((c) => [...unmetDeclaredScope(c.shape), ...unmet(c.shape, c.pointer)]))]
   }))
   const inputTuples = templates.map((r) => {
     const sig = r.sig as { in: string[] }
