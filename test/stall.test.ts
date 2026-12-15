@@ -215,4 +215,16 @@ describe("what the walk's own producers say in answer to a stall is not a change
     expect(run([], 11, 10 + N).map((r) => r.seq)).toEqual([10 + N])
     expect(stalls([rule], [], [], 10 + 3 * N, 0)).toEqual([])
   })
+  test("[MUST-FAIL] a closed gap root is not said", () => {
+    const closed = { root: { shape: "gap", id: "g_closed", seq: 10, role: "detector", status: "closed" }, rows: [] }
+    expect(stalls([rule], [closed as any], [], 10 + 3 * N, 0)).toEqual([])
+  })
+  test("[MUST-FAIL] a closed gap root is not said", () => {
+    const closed = { root: { shape: "gap", id: "g_closed", seq: 10, role: "detector", status: "closed" }, rows: [] }
+    expect(stalls([rule], [closed as any], [], 10 + 3 * N, 0)).toEqual([])
+  })
+  test("[MUST-FAIL] a closed gap root is not said", () => {
+    const closed = { root: { shape: "gap", id: "g_closed", seq: 10, role: "detector", status: "closed" }, rows: [] }
+    expect(stalls([rule], [closed as any], [], 10 + 3 * N, 0)).toEqual([])
+  })
 })

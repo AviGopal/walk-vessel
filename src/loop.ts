@@ -282,7 +282,7 @@ export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, 
   const c = stallClock(shared); if (c.rows === undefined && c.ms === undefined && c.maxHopsNoProgress === undefined) return []
   const moving = new Set(options.map((o) => o.root)), oc = openCapsOf(shared, roots), out: Array<Record<string, unknown>> = []
   for (const { root, rows } of roots) {
-    if (root.shape === SHAPE.ARM) continue
+    if (root.shape === SHAPE.ARM || root.status === "closed") continue
     const mine = rows.filter(worksOn(root, rows)).sort(bySeq)
     if (c.maxHopsNoProgress !== undefined) {
       const lastNoProgEnd = mine.filter((r) => ended(r) && r.reason === "no_progress").at(-1)
