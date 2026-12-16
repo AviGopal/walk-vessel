@@ -328,7 +328,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const src = binderMatches(frontierRow) ? frontierRow : citedSrc ?? ownPool.filter(binderMatches).at(-1), be = src ? binders.find((x) => x.shape === String(src.shape)) : undefined
     const gateRows = src ? gates.map((g) => ownPool.filter((r) => r.shape === g.shape && r.seq > src.seq).at(-1)) : []
     if (!src || !be || !gateRows.every((lr) => lr !== undefined && lr.r !== 0)) return []
-    const fields = Object.entries(be.binds).map(([k, from]) => [k, src[from]] as const); if (fields.some(([, v]) => v === undefined)) return []
+    const at = (path: string): unknown => path.split(".").reduce<unknown>((v, seg) => { if (Array.isArray(v)) { const i = Number(seg); return Number.isInteger(i) ? v[i] : undefined } return v !== null && typeof v === "object" ? (v as Record<string, unknown>)[seg] : undefined }, src)
+    const fields = Object.entries(be.binds).map(([k, from]) => { const fwd = at(from); if (fwd !== undefined) return [k, fwd] as const; const rev = at(k); return rev !== undefined ? ([from, rev] as const) : ([k, undefined] as const) }); if (fields.some(([, v]) => v === undefined)) return []
     const pointer: Record<string, unknown> = { ...Object.fromEntries(fields), type }, { type: _t, ...args } = pointer
     const transientOnlyFail = (sid: string): boolean => {
       const fs = pool.filter((f) => f.shape === SHAPE.FAILURE && String(f.selection_ref) === sid && f.kind !== "skip")
