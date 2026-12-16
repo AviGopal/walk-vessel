@@ -21,6 +21,7 @@ describe("Wave 12A: dotted-path and reversed consumes binds chain world_changed 
   const prevEnv = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
   let applicable: typeof import("../src/applicable").applicable
   let shapeAnswers: typeof import("../src/calls").shapeAnswers
+  let forgetDeclaredInputs: typeof import("../src/calls").forgetDeclaredInputs
 
   beforeAll(async () => {
     Object.assign(process.env, {
@@ -31,7 +32,7 @@ describe("Wave 12A: dotted-path and reversed consumes binds chain world_changed 
       METABOB_API_KEY: "test-node-key",
     })
     ;({ applicable } = await import("../src/applicable"))
-    ;({ shapeAnswers } = await import("../src/calls"))
+    ;({ shapeAnswers, forgetDeclaredInputs } = await import("../src/calls"))
   })
 
   beforeEach(() => {
@@ -63,10 +64,12 @@ describe("Wave 12A: dotted-path and reversed consumes binds chain world_changed 
 
   afterEach(() => {
     globalThis.fetch = realFetch
+    forgetDeclaredInputs()
   })
 
   afterAll(() => {
     Object.assign(process.env, prevEnv)
+    forgetDeclaredInputs()
   })
 
   test("[MUST-FAIL] a world_changed frontier row chains into graduated resolvers via a reversed dotted bind (observed.1 -> item_id) and a forward dotted bind (item_id <- delta.added.0)", async () => {
