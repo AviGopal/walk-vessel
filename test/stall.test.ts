@@ -228,3 +228,23 @@ describe("what the walk's own producers say in answer to a stall is not a change
     expect(stalls([rule], [closed as any], [], 10 + 3 * N, 0)).toEqual([])
   })
 })
+
+
+
+describe("a stall that ended is not restarted without a wake", () => {
+  let stalls: typeof import("../src/loop").stalls
+  beforeAll(async () => {
+    Object.assign(process.env, { WALK_VESSEL_ID: "walk-test", WALK_PORT: "1", DISCOVERY_URL: "http://discovery.test", WALK_ENDPOINT: "http://walk.test", METABOB_API_KEY: "k" })
+    stalls = (await import("../src/loop")).stalls
+  })
+  const N = 20
+  const rule = { shape: "stall_rule", id: "sr", seq: 1, role: "owner", after_rows: N }
+  const root = { shape: "gap", id: "g1", seq: 10, role: "detector" }
+  // The walk said a stall and ended it (its ends row); only a wake (an infra install of the repo or walk) may start another.
+  test("[MUST-FAIL] rows no root claims do not restart an ended stall", () => {
+    const said = { shape: "failure", id: "st1", seq: 100, role: "walk", kind: "stall" }
+    const ended = { shape: "failure", id: "e1", seq: 101, role: "walk", ends: "stall" }
+    const unrooted = { shape: "codeReadResult", id: "u1", seq: 150, role: "walk" }
+    expect(stalls([rule], [{ root, rows: [said, ended, unrooted] as any }], [], 150 + 2 * N, 0)).toEqual([])
+  })
+})

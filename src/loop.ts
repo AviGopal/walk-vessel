@@ -267,7 +267,7 @@ const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: strin
     if (r.role === SHAPE.WALK && r.selection_ref === undefined && typeof r.request_ref === "string" && answers.has(`req:${r.request_ref}`)) continue
     if (r.seq > row.seq) row = r; stalled = false
   }
-  const end = rows.filter((r) => ended(r) && r.seq > row.seq).sort(bySeq).at(-1)
+const end = rows.filter((r) => ended(r)).sort(bySeq).at(-1)
   const wake = end === undefined ? undefined : [...shared, ...rows].filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > end.seq && installsRepoOrWalk([x], root.repo)).sort(bySeq).at(-1)
   if (end !== undefined && wake === undefined) return { base: row, said: [] }
   const base = wake ?? row, list = rows.filter((r) => said(r) && r.seq > base.seq).sort(bySeq), from = list.length === 0 ? base : c.ends !== undefined ? list.at(-1) : undefined
