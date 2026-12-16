@@ -73,7 +73,7 @@ describe("Wave 12A: dotted-path and reversed consumes binds chain world_changed 
     const answers = await shapeAnswers()
     const gap = row("gap", "detector", { gap_id: "graduation:5663b5af6f28127f", repo: "horizon-vessel", status: "open" })
     const wc = row("world_changed", "horizon", {
-      shape: "hz_https_hacker_news_firebaseio",
+      bound_shape: "hz_https_hacker_news_firebaseio",
       observed: [50915801, 50915802],
       delta: { added: [50915803] },
       root: gap.id,
