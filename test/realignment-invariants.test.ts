@@ -636,4 +636,56 @@ describe("realignment invariants in walk-vessel", () => {
     const cands = await applicable([ch, selfVerdictSchema, gap], [], Date.now(), { root: gap.id })
     expect(cands.some((c) => c.id.startsWith("produce/self_grade_target"))).toBe(false)
   })
+
+  test("[MUST-FAIL] choices() appends valid bound:<bound_shape> before asker and applicable() suppresses gap-variant schemas on non-gap roots", async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { choices } = await import("../src/loop")
+    const { applicable } = await import("../src/applicable")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const reqSchema = { shape: "shape_schema", id: "ss-req", seq: 2, role: "owner", target: "request", inputs: ["world_changed"] }
+    const reqGapSchema = { shape: "shape_schema", id: "ss-rg", seq: 3, role: "owner", target: "request", variant: "gap", inputs: ["gap"] }
+
+    const askA = { shape: "world_changed", id: "w-ba", seq: 10, role: "detector", bound_shape: "hz_feed_alpha" }
+    const askB = { shape: "world_changed", id: "w-bb", seq: 11, role: "detector", bound_shape: "hz_feed_beta" }
+    const askPlain = { shape: "world_changed", id: "w-bp", seq: 12, role: "person" }
+    const askBadBound = { shape: "world_changed", id: "w-bad", seq: 13, role: "detector", bound_shape: "bad,delim|val" }
+
+    const opts = await choices(
+      [ch as any, reqSchema as any],
+      [
+        { root: askA as any, rows: [askA as any] },
+        { root: askB as any, rows: [askB as any] },
+        { root: askPlain as any, rows: [askPlain as any] },
+        { root: askBadBound as any, rows: [askBadBound as any] },
+      ],
+      Date.now(),
+    )
+    const optA = opts.find((o) => o.root === "w-ba" && o.cand.id === "produce/request/ch1")!
+    const optB = opts.find((o) => o.root === "w-bb" && o.cand.id === "produce/request/ch1")!
+    const optPlain = opts.find((o) => o.root === "w-bp" && o.cand.id === "produce/request/ch1")!
+    const optBad = opts.find((o) => o.root === "w-bad" && o.cand.id === "produce/request/ch1")!
+
+    expect(optA.context.slice(-2)).toEqual(["bound:hz_feed_alpha", "asker:detector"])
+    expect(optA.cell).toBe("produce/request/ch1|world_changed,bound:hz_feed_alpha,asker:detector")
+    expect(optB.context.slice(-2)).toEqual(["bound:hz_feed_beta", "asker:detector"])
+    expect(optB.cell).toBe("produce/request/ch1|world_changed,bound:hz_feed_beta,asker:detector")
+    expect(optB.cell).not.toBe(optA.cell)
+    expect(optPlain.cell).toBe("produce/request/ch1|world_changed,asker:person")
+    expect(optPlain.context.some((t) => t.startsWith("bound:"))).toBe(false)
+    expect(optBad.context.some((t) => t.startsWith("bound:"))).toBe(false)
+    expect(optBad.cell.split("|")).toHaveLength(2)
+
+    const citedGap = { shape: "gap", id: "g-cited", seq: 9, role: "detector", gap_id: "G1", status: "open" }
+    const askCitingGap = { shape: "world_changed", id: "w-cg", seq: 14, role: "person", input_refs: [citedGap.id] }
+    const nonGapCands = await applicable([ch as any, reqSchema as any, reqGapSchema as any, askCitingGap as any, citedGap as any], [], Date.now(), { root: askCitingGap.id })
+    expect(nonGapCands.map((c) => c.id)).toContain("produce/request/ch1")
+    expect(nonGapCands.map((c) => c.id)).not.toContain("produce/request/gap/ch1")
+
+    const gapCands = await applicable([ch as any, reqSchema as any, reqGapSchema as any, citedGap as any], [], Date.now(), { root: citedGap.id })
+    expect(gapCands.map((c) => c.id)).toContain("produce/request/gap/ch1")
+  })
 })

@@ -196,7 +196,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     if (target === SHAPE.REQUEST && (declined || interpolateCands.length > 0)) return false
     const unFails = pool.filter((f) => isUnservedFailure(f) && f.unserved !== "llm_completion" && !isCleared(String(f.unserved), f.seq, f.call))
     const unParked = rootRow?.unserved === undefined && ((unFails.length > 0 && lastReq !== undefined && lastReq.seq > unFails[0]!.seq && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "") || Boolean(note.openCaps?.some((c) => lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.includes(c))))
-    if ((rootRow?.shape === "gap" && rootRow?.category === "topology_expansion" && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST)) return false
+    if ((rootRow !== undefined && rootRow.shape !== "gap" && variant(s) === "gap") || (rootRow?.shape === "gap" && rootRow?.category === "topology_expansion" && target === SHAPE.REQUEST && variant(s) === "gap") || (unParked && target === SHAPE.REQUEST)) return false
     if (!(paced.has(target) ? producedDue(target) : !pending(s) && judgeable(s))) return false
     const why = unmet(target); if (why.length > 0) { const behind = refsOfReasons(why); skipped.push({ id: target, of: "produce", unserved: why, ...(behind.length > 0 ? { against_refs: behind } : {}) }); return false }
     return true

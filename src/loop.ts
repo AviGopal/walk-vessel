@@ -42,7 +42,8 @@ export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), 
     const latestByShape = new Map<string, Row>(); for (const r of work) if (!BOOKKEEPING.has(r.shape)) latestByShape.set(r.shape, r)
     const tokenOf = (s: string): string => { const r = latestByShape.get(s); return r !== undefined && (r.r === 0 || r.ok === false || r.passed === false) ? `!${s}` : s }
     const catTag = typeof root.category === "string" && root.category !== "" ? [`cat:${root.category}`] : []
-    const tail = [...catTag, `asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
+    const boundTag = typeof root.bound_shape === "string" && /^[A-Za-z0-9_.:-]+$/.test(root.bound_shape) ? [`bound:${root.bound_shape}`] : []
+    const tail = [...catTag, ...boundTag, `asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
     const epExtraShapes = root.shape === SHAPE.ARM ? [] : [...new Set(rows.filter((r) => r.role === SHAPE.DESCRIBED && r.shape !== SHAPE.REQUEST && r.shape !== "answer" && r.shape !== SHAPE.OUTCOME && r.shape !== SHAPE.DUE && r.shape !== SHAPE.ACTIVITY_TEMPLATE && r.shape !== SHAPE.SHAPE_SCHEMA).map((r) => String(r.shape)))].sort().slice(0, 6)
     for (const cand of foundCands) {
       const leafCalls = (cs: typeof cand.calls): typeof cand.calls => cs.flatMap((c) => c.shape === SHAPE.ACTIVITY_TEMPLATE ? leafCalls(cand.children?.[String((c.pointer as { template_ref?: unknown })?.template_ref ?? "")]?.calls ?? []) : [c])
