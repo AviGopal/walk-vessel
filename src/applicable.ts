@@ -132,7 +132,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   const lastNoProgEndSeq = note.root === undefined || rootRow?.shape === SHAPE.ARM ? -1
     : pool.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.ends === SHAPE.STALL && r.reason === "no_progress" && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)
   if (lastNoProgEndSeq >= 0) {
-    const woken = pool.some((x) => x.seq > lastNoProgEndSeq && ((onThisRoot(x) && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x)) || (x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && installsRepoOrWalk([x], rootRow?.repo))))
+    const woken = pool.some((x) => x.seq > lastNoProgEndSeq && ((onThisRoot(x) && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && !isPassiveObservation(x)) || (x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && installsRepoOrWalk([x], rootRow?.repo))))
     if (!woken) return idleNow ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [] } }] : []
   }
   const lastZeroOutcomeSeq = pool.filter((r) => (r.shape === SHAPE.OUTCOME || (r.role === SHAPE.PERSON && typeof r.r === "number" && r.r === 0)) && Number(r.r) === 0 && onThisRoot(r)).reduce((m, r) => Math.max(m, r.seq), -1)

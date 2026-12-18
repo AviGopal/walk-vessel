@@ -83,4 +83,16 @@ describe("walk-vessel rotating read-only anti-stall", () => {
     expect(fires([root, ...readRows(11), endRow, reopen, ...readRows(70)])).toBe(false)
     expect(fires([root, ...readRows(11), endRow, person, ...readRows(70)])).toBe(true)
   })
+
+  test("[MUST-FAIL] a detector's reopened gap row does not re-arm applicable's no-progress wait, while a person's change does", async () => {
+    const { applicable } = await import("../src/applicable")
+    const root = { id: "g1", seq: 10, shape: "gap", role: "detector", gap_id: "walk-failure:x", repo: "walk-vessel", status: "open" } as any
+    const endRow = { id: "end-1", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "g1", input_refs: ["g1"] } as any
+    const reopen = { id: "g1-2", seq: 61, shape: "gap", role: "detector", gap_id: "walk-failure:x", repo: "walk-vessel", status: "open", reopened: 1 } as any
+    const person = { id: "p1", seq: 61, shape: "world_changed", role: "person", what: "try again" } as any
+    const note = { root: "g1", awaits: false } as any
+    const parkedWait = [{ pointer: { shapes: [] }, calls: [], t: "", id: "wait_for", kind: "wait_for" }]
+    expect(await applicable([root, endRow, reopen] as any, [], 200, note)).toEqual(parkedWait)
+    expect(await applicable([root, endRow, person] as any, [], 200, note)).not.toEqual(parkedWait)
+  })
 })
