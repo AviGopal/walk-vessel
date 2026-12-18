@@ -269,7 +269,7 @@ const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: strin
     if (r.seq > row.seq) row = r; stalled = false
   }
 const end = rows.filter((r) => ended(r)).sort(bySeq).at(-1)
-  const wake = end === undefined ? undefined : [...[...shared, ...rows].filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > end.seq && installsRepoOrWalk([x], root.repo)), ...rows.filter((x) => x.seq > end.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR)].sort(bySeq).at(-1)
+const wake = end === undefined ? undefined : [...[...shared, ...rows].filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > end.seq && installsRepoOrWalk([x], root.repo)), ...rows.filter((x) => x.seq > end.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && x.shape !== "exposure" && x.shape !== "horizonObservation")].sort(bySeq).at(-1)
   if (end !== undefined && wake === undefined) return { base: row, said: [] }
   const base = wake ?? row, list = rows.filter((r) => said(r) && r.seq > base.seq).sort(bySeq), from = list.length === 0 ? base : c.ends !== undefined ? list.at(-1) : undefined
   return { base, said: list, ...(c.ends !== undefined ? { ends: c.ends } : {}), ...(from !== undefined ? { from } : {}) }
