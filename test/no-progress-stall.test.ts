@@ -96,3 +96,19 @@ describe("walk-vessel rotating read-only anti-stall", () => {
     expect(await applicable([root, endRow, person] as any, [], 200, note)).not.toEqual(parkedWait)
   })
 })
+
+
+test("[MUST-FAIL] a passive exposure or horizonObservation row after a stall end does not re-arm the recurring stall, while a person's change does", async () => {
+  const { stalls } = await import("../src/loop")
+  const shared = [{ id: "sr", seq: 1, shape: "stall_rule", role: "owner", after_rows: 20 } as any]
+  const root = { id: "r1", seq: 10, shape: "world_changed", role: "person", what: "fix bug" } as any
+  const endRow = { id: "end-1", seq: 20, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "r1", input_refs: ["r1"] } as any
+  const passiveRows = [
+    { id: "ex-1", seq: 21, shape: "exposure", role: "horizon", root: "r1", input_refs: ["r1"] } as any,
+    { id: "ho-1", seq: 21, shape: "horizonObservation", role: "horizon", root: "r1", input_refs: ["r1"] } as any,
+  ]
+  const person = { id: "p-1", seq: 22, shape: "world_changed", role: "person", what: "try again", root: "r1", input_refs: ["r1"] } as any
+  const fires = (rows: any[]): boolean => stalls(shared, [{ root, rows } as any], [], 200, Date.now()).some((r) => r.kind === "stall")
+  for (const p of passiveRows) expect(fires([root, endRow, p])).toBe(false)
+  expect(fires([root, endRow, person])).toBe(true)
+})
