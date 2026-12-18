@@ -46,4 +46,41 @@ describe("walk-vessel rotating read-only anti-stall", () => {
     const outAfterCommit = stalls(shared, [{ root, rows: epWithCommit }], [{ root: "r1" }], seq + 5, Date.now())
     expect(outAfterCommit.some((r) => r.kind === "stall" && r.reason === "no_progress")).toBe(false)
   })
+
+  test("[MUST-FAIL] a detector's reopened gap row after a no_progress end wakes nothing, while a person's change does", async () => {
+    const { stalls } = await import("../src/loop")
+    const shared = [
+      { id: "sr", seq: 1, shape: "stall_rule", role: "owner", after_rows: 1000, ends_after: 2 },
+      { id: "rh", seq: 2, shape: "rhythm", role: "owner", target: "stall", every_ms: 900_000, max_hops_without_progress: 4 },
+    ] as any
+    const root = { id: "g1", seq: 10, shape: "gap", role: "detector", gap_id: "walk-failure:x", repo: "walk-vessel", status: "open" } as any
+    const readTools = [
+      { tool: "code_read", outShape: "codeReadResult" },
+      { tool: "code_grep", outShape: "codeGrepResult" },
+      { tool: "code_files", outShape: "codeFilesResult" },
+      { tool: "record_read", outShape: "recordReadResult" },
+      { tool: "git_status", outShape: "gitStatus" },
+    ]
+    const readRows = (from: number): any[] => {
+      const xs: any[] = []
+      let q = from
+      for (let i = 0; i < 5; i++) {
+        const { tool, outShape } = readTools[i % readTools.length]!
+        const s = `s${from}-${i}`, c = `c${from}-${i}`
+        xs.push(
+          { id: s, seq: q++, shape: "selection", role: "walk", root: "g1", a: `call/${tool}`, input_refs: ["g1"] },
+          { id: `hs${from}-${i}`, seq: q++, shape: "hop", phase: "started", kind: "call", role: "walk", root: "g1", selection_ref: s, call_id: c, pointer_type: tool, input_refs: ["g1"] },
+          { id: `o${from}-${i}`, seq: q++, shape: outShape, role: "walk", root: "g1", selection_ref: s, call_id: c, input_refs: ["g1"] },
+          { id: `he${from}-${i}`, seq: q++, shape: "hop", phase: "ended", kind: "call", role: "walk", root: "g1", selection_ref: s, call_id: c, pointer_type: tool, output_shape: outShape, input_refs: ["g1"] },
+        )
+      }
+      return xs
+    }
+    const endRow = { id: "end-1", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "g1", input_refs: ["g1"] } as any
+    const reopen = { id: "g1-2", seq: 61, shape: "gap", role: "detector", gap_id: "walk-failure:x", repo: "walk-vessel", status: "open", reopened: 1 } as any
+    const person = { id: "p1", seq: 61, shape: "world_changed", role: "person", what: "try again" } as any
+    const fires = (rows: any[]): boolean => stalls(shared, [{ root, rows } as any], [], 200, Date.now()).some((r) => r.kind === "stall" && r.reason === "no_progress")
+    expect(fires([root, ...readRows(11), endRow, reopen, ...readRows(70)])).toBe(false)
+    expect(fires([root, ...readRows(11), endRow, person, ...readRows(70)])).toBe(true)
+  })
 })

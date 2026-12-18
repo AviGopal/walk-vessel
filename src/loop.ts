@@ -288,7 +288,7 @@ export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, 
     if (c.maxHopsNoProgress !== undefined) {
       const lastNoProgEnd = mine.filter((r) => ended(r) && r.reason === "no_progress").at(-1)
       const wakeRow = lastNoProgEnd === undefined ? undefined
-        : [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > lastNoProgEnd.seq && installsRepoOrWalk([x], root.repo)), ...mine.filter((x) => x.seq > lastNoProgEnd.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED)].sort(bySeq).at(-1)
+        : [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > lastNoProgEnd.seq && installsRepoOrWalk([x], root.repo)), ...mine.filter((x) => x.seq > lastNoProgEnd.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR)].sort(bySeq).at(-1)
       if (lastNoProgEnd !== undefined && wakeRow === undefined) continue
       if (!mine.some((r) => ended(r) && r.reason !== "no_progress" && r.seq > (wakeRow?.seq ?? -1))) {
         const activeMine = wakeRow === undefined ? mine : mine.filter((r) => r.seq >= wakeRow.seq), baseRoot = wakeRow ?? root
