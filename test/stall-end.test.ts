@@ -157,6 +157,12 @@ describe("an ended root", () => {
     const person = { shape: "note", id: "n1", seq: 140, role: "person", root: "g1", t: iso(NOW - 40 * MIN) }
     expect(says(stalls([rule(), clock], one([...done, person]), [], AT, NOW))).toMatchObject([{ said: 1, since_seq: 140 }])
   })
+
+  test("[MUST-FAIL] a detector's reopened gap row after the end wakes nothing", () => {
+    const reopen = { shape: "gap", id: "g1-2", seq: 140, role: "detector", gap_id: "walk-failure:x", repo: "r1", status: "open", reopened: 1, t: iso(NOW - 40 * MIN) }
+    expect(stalls([rule(), clock], one([...done, reopen]), [], AT, NOW)).toEqual([])
+    expect(stallDue([rule(), clock], one([...done, reopen]), NOW)).toBeUndefined()
+  })
 })
 
 describe("no root waits on a person", () => {
