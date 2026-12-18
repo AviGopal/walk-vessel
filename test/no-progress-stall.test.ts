@@ -90,7 +90,7 @@ describe("walk-vessel rotating read-only anti-stall", () => {
     const endRow = { id: "end-1", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "g1", input_refs: ["g1"] } as any
     const reopen = { id: "g1-2", seq: 61, shape: "gap", role: "detector", gap_id: "walk-failure:x", repo: "walk-vessel", status: "open", reopened: 1 } as any
     const person = { id: "p1", seq: 61, shape: "world_changed", role: "person", what: "try again" } as any
-    const note = { root: "g1", awaits: false } as any
+    const note = { root: "g1", awaits: false, dues: [500] } as any
     const parkedWait = [{ pointer: { shapes: [] }, calls: [], t: "", id: "wait-for", kind: "wait-for" }]
     expect(await applicable([root, endRow, reopen] as any, [], 200, note)).toEqual(parkedWait)
     expect(await applicable([root, endRow, person] as any, [], 200, note)).not.toEqual(parkedWait)
