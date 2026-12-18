@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { type Seen, type Skipped, applicable, installsRepoOrWalk } from "./applicable"
-import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, declaredInputs, execute, loopCall, recordSkipped, shapeAnswers, stopped, writeRow } from "./calls"
+import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, declaredInputs, execute, loopCall, recordSkipped, shapeAnswers, stopped, withCapabilityScope, writeRow } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { type Post, draw, pick } from "./draw"
 type EpRoot = { root: Row; rows: Row[]; awaits?: boolean; dues?: number[]; delta?: boolean }
@@ -23,7 +23,7 @@ export const mergeEpisodes = (cache: Map<string, Row[]>, ep: Episodes): Episodes
   const roots = ep.roots.map((x) => { const k = epKey(x.root), prev = x.delta === true ? cache.get(k) : undefined; let rows = x.rows; if (prev !== undefined) { if (x.rows.length === 0) rows = prev; else { const byId = new Map(prev.map((r) => [r.id, r])); for (const r of x.rows) byId.set(r.id, r); rows = [...byId.values()].sort(bySeq); cache.set(k, rows) } } else cache.set(k, rows); return { ...x, rows } })
   return { ...(typeof ep.at_seq === "number" ? { at_seq: ep.at_seq } : {}), shared: ep.shared, roots }
 }
-export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), answers: Record<string, string> = {}, arm?: Row, head?: number, held?: Held, cache?: Map<string, ChoiceEntry>, openCaps = openCapsOf(shared, roots)): Promise<Option[]> => {
+export const choices = (shared: Row[], roots: EpRoot[], now = Date.now(), answers: Record<string, string> = {}, arm?: Row, head?: number, held?: Held, cache?: Map<string, ChoiceEntry>, openCaps = openCapsOf(shared, roots)): Promise<Option[]> => withCapabilityScope(async () => {
   const out: Option[] = [], waits = new Map<string, Option>(), moving = new Set<string>(), everyRoot = new Set(shared.map((r) => r.id)), ansSig = cache ? JSON.stringify(answers) : "", shNoStab = shared.filter((r) => r.shape !== SHAPE.STABILITY), sharedSig = `${shNoStab.at(-1)?.seq ?? 0}:${shNoStab.length}:${String(shared.findLast((r) => r.shape === SHAPE.STABILITY)?.keeps_up)}:${openCaps.join(",")}`; let overdue = false, nextRhy: number | undefined
   for (const { root, rows, awaits, dues } of roots) {
     const ids = new Set(rows.map((r) => r.id)), pool = [...shared.filter((r) => !ids.has(r.id)), ...rows].sort((x, y) => x.seq - y.seq)
@@ -64,7 +64,7 @@ export const choices = async (shared: Row[], roots: EpRoot[], now = Date.now(), 
   const ahead = roots.flatMap(({ root, rows }) => rows.filter(worksOn(root, rows))).filter((r) => r.shape === SHAPE.DUE && r.role === SHAPE.DESCRIBED && typeof r.at === "number" && r.at > now).map((r) => Number(r.at))
   const cand: Cand = { pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
   return [capped({ cand, pool: [...shared, arm].sort((x, y) => x.seq - y.seq), context: ["idle"], cell: `${cand.id}|idle`, skipped: [], root: arm.id })]
-}
+})
 export const sliceHopsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort(bySeq).at(-1)?.slice_hops; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : 1 }
 export const maxSlotsOf = (shared: Row[]): number => { const n = shared.filter((r) => r.role === SHAPE.OWNER && r.shape === SHAPE.STALL_RULE).sort(bySeq).at(-1)?.max_concurrent; return typeof n === "number" && Number.isInteger(n) && n >= 1 ? Math.min(4, n) : 1 }
 export const rootPriorityWeight = (options: Array<{ root: string; cand?: { id?: string; kind?: string; rhythm?: true; weight?: number } }>, _movePosts: Post[], root: string, w = 1, rootPosts?: Map<string, Post>, rootMetas?: Map<string, RootMeta>, _boosts?: number[]): number => {

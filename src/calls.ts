@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { AsyncLocalStorage } from "node:async_hooks"
 import type { Skipped } from "./applicable"
 import { type Scope, type Source, bind, scopeMeetsWhen } from "./bind"
 import { DISCOVERY_URL, KEY, ROUTE, SHAPE, VESSEL_ID } from "./config"
@@ -67,17 +68,35 @@ export const shapeAnswers = async (): Promise<Record<string, string>> => {
     return lastAnswers
   } catch { declared = null; consumes = null; return {} }
 }
-export const exists = async (shape: string): Promise<boolean> => ((await loopCall(SHAPE.VESSEL_CAPABILITY, { shape })) as { content: { vessels: unknown[] } }).content.vessels.length > 0
-export const servers = async (shape: string): Promise<Set<string> | null> => {
+type CapStore = { exists: Map<string, Promise<boolean>>; live: Map<string, Promise<string[]>>; servers: Map<string, Promise<Set<string> | null>> }
+const capScope = new AsyncLocalStorage<CapStore>()
+export const withCapabilityScope = <T>(fn: () => Promise<T>): Promise<T> => capScope.getStore() !== undefined ? fn() : capScope.run({ exists: new Map(), live: new Map(), servers: new Map() }, fn)
+const existsUncached = async (shape: string): Promise<boolean> => ((await loopCall(SHAPE.VESSEL_CAPABILITY, { shape })) as { content: { vessels: unknown[] } }).content.vessels.length > 0
+export const exists = (shape: string): Promise<boolean> => {
+  const st = capScope.getStore(); if (st === undefined) return existsUncached(shape)
+  const hit = st.exists.get(shape); if (hit !== undefined) return hit
+  const p = existsUncached(shape); st.exists.set(shape, p); return p
+}
+const serversUncached = async (shape: string): Promise<Set<string> | null> => {
   const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape }), vessels = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown }> } } | null)?.content?.vessels
   return r.ok && Array.isArray(vessels) ? new Set(vessels.map((v) => String(v.vesselId))) : null
 }
-export const liveVessels = async (shape: string): Promise<string[]> => {
+export const servers = (shape: string): Promise<Set<string> | null> => {
+  const st = capScope.getStore(); if (st === undefined) return serversUncached(shape)
+  const hit = st.servers.get(shape); if (hit !== undefined) return hit
+  const p = serversUncached(shape); st.servers.set(shape, p); return p
+}
+const liveVesselsUncached = async (shape: string): Promise<string[]> => {
   const r = await resolve({ type: SHAPE.VESSEL_CAPABILITY, shape })
   const vs = (r.body as { content?: { vessels?: Array<{ vesselId?: unknown; egress_unreachable?: unknown; metadata?: { egress_unreachable?: unknown } }> } } | null)?.content?.vessels
   return r.ok && Array.isArray(vs)
     ? [...new Set(vs.filter((v) => v?.egress_unreachable !== true && v?.metadata?.egress_unreachable !== true).map((v) => typeof v?.vesselId === "string" ? v.vesselId : "").filter(Boolean))].sort()
     : []
+}
+export const liveVessels = (shape: string): Promise<string[]> => {
+  const st = capScope.getStore(); if (st === undefined) return liveVesselsUncached(shape)
+  const hit = st.live.get(shape); if (hit !== undefined) return hit
+  const p = liveVesselsUncached(shape); st.live.set(shape, p); return p
 }
 
 type Served = { shape: string; mine: Set<string> | null; its: Set<string> | null; body: Record<string, unknown> }
@@ -196,7 +215,7 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
   }
 }
 
-const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, sel: Row, pool: string[], children: Record<string, ChildTemplate> | undefined, depth: number): Promise<{ ok: boolean; output?: unknown; transientCalleeFailure?: boolean }> => {
+const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, sel: Row, pool: string[], children: Record<string, ChildTemplate> | undefined, depth: number, doneChildren = new Map<string, { output: unknown }>()): Promise<{ ok: boolean; output?: unknown; transientCalleeFailure?: boolean }> => {
   let lastOutput: unknown
   for (const inner of calls) {
     if (inner.when !== undefined && !scopeMeetsWhen(scope, inner.when)) {
@@ -209,10 +228,18 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
     if (inner.shape === SHAPE.ACTIVITY_TEMPLATE) {
       const ref = typeof args.template_ref === "string" ? args.template_ref : undefined, child = ref ? children?.[ref] : undefined
       if (depth >= MAX_RUN_DEPTH || !ref || !child) { await writeRow({ shape: SHAPE.FAILURE, kind: depth >= MAX_RUN_DEPTH ? "max_depth" : "unbound", call_id: callId, selection_ref: sel.id, template_ref: ref ?? templateId, body: depth >= MAX_RUN_DEPTH ? `max nesting depth (${MAX_RUN_DEPTH}) exceeded calling template ${ref ?? templateId}` : `unbound template_ref ${String(args.template_ref ?? "")}: child template not resolved`, input_refs: [sel.id] }); return { ok: false } }
+      const subIn = Array.isArray(args.inputs) ? args.inputs as Array<Row | undefined> : (child.inputs ?? scope.sig.in)
+      const memoKey = Array.isArray(args.inputs) ? `${ref}|inline:${JSON.stringify(args.inputs)}` : `${ref}|ids:${subIn.map((r) => r?.id ?? "").join(",")}`
+      const prevDone = doneChildren.get(memoKey)
+      if (prevDone !== undefined) {
+        scope.calls.push({ output: prevDone.output, call_id: callId }); lastOutput = prevDone.output
+        continue
+      }
       await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: STARTED, kind: SHAPE.RUN, selection_ref: sel.id, pointer_type: SHAPE.ACTIVITY_TEMPLATE, template_ref: ref, input_refs: [sel.id], args: bounded(args, HOP_OUTPUT_MAX), bound: b.sources })
-      const sub = await execTemplate(child.calls, { sig: { in: Array.isArray(args.inputs) ? args.inputs as Array<Row | undefined> : (child.inputs ?? scope.sig.in) }, calls: [] }, ref, sel, pool, children, depth + 1)
+      const sub = await execTemplate(child.calls, { sig: { in: subIn }, calls: [] }, ref, sel, pool, children, depth + 1, doneChildren)
       if (!sub.ok) return { ok: false, ...(sub.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
       await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind: SHAPE.RUN, selection_ref: sel.id, pointer_type: SHAPE.ACTIVITY_TEMPLATE, template_ref: ref, output: bounded(sub.output, HOP_OUTPUT_MAX), input_refs: [sel.id] })
+      doneChildren.set(memoKey, { output: sub.output })
       scope.calls.push({ output: sub.output, call_id: callId }); lastOutput = sub.output
     } else {
       const keepCid = declaresCallId(inner.shape)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { type Scope, bind, inputTuplesOf, inputsOf, placeholders, repoOf, scopeMeetsWhen } from "./bind"
-import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists, liveVessels } from "./calls"
+import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists, liveVessels, withCapabilityScope } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { callProblem, shownValue } from "./inputs"
 
@@ -25,7 +25,7 @@ export type Skipped = { id: string; unserved: string[]; of?: "request" | "produc
 export type Seen = { overdue?: boolean; awaits?: boolean; dues?: number[]; shared?: ReadonlySet<string>; root?: string; head?: number; openCaps?: string[]; nextRhythmAt?: number }
 export const installsRepoOrWalk = (xs: Row[], repo: unknown): boolean => xs.flatMap((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER ? [x.installed].flat().map((i) => (i ?? {}) as { repo?: unknown; vessel?: unknown }) : []).some((e) => (typeof e.repo === "string" && e.repo === repo) || e.vessel === VESSEL_ID)
 
-export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Date.now(), note: Seen = {}, answers: Record<string, string> = {}): Promise<Cand[]> => {
+export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(), note: Seen = {}, answers: Record<string, string> = {}): Promise<Cand[]> => withCapabilityScope(async () => {
   const have = new Set(pool.map((r) => r.shape)), byId = new Map(pool.map((r) => [r.id, r])), bySeq = (a: Row, b: Row) => a.seq - b.seq
   const variant = (r: Row): string => String(r.variant ?? "")
   const schemas = [...new Map(pool.filter((r) => r.shape === SHAPE.SHAPE_SCHEMA).sort(bySeq).map((r) => [`${String(r.target)}|${variant(r)}`, r])).values()]
@@ -401,7 +401,8 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
     const starts = pool.filter((h) => h.shape === SHAPE.HOP && h.phase === STARTED && String(h.selection_ref) === s.id).sort(bySeq)
     if (starts.length > 0 && starts.every((h) => endedCallIds.has(String(h.call_id)))) answeredRuns.set(JSON.stringify(starts.map((h) => callKey(String(h.pointer_type), h.args))), s.seq)
   }
-  const tplDoneOf = (tplId: string): { seq: number; out: unknown } | undefined => {
+  const tplDoneMemo = new Map<string, { seq: number; out: unknown } | null>()
+  const directTplDoneOf = (tplId: string): { seq: number; out: unknown } | undefined => {
     let best: { seq: number; out: unknown } | undefined
     for (const x of pool) {
       if (x.shape === SHAPE.SELECTION && x.a === `${SHAPE.RUN}/${tplId}` && !failedSel.has(x.id)) {
@@ -415,6 +416,45 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
       }
     }
     return best
+  }
+  const tplDoneOf = (tplId: string, fallbackScopeIn?: Array<Row | undefined>, visited: ReadonlySet<string> = new Set()): { seq: number; out: unknown } | undefined => {
+    const canMemo = fallbackScopeIn === undefined && visited.size === 0
+    if (canMemo && tplDoneMemo.has(tplId)) return tplDoneMemo.get(tplId) ?? undefined
+    const direct = directTplDoneOf(tplId)
+    if (direct !== undefined) {
+      const ch = byTplId.get(tplId)
+      const stale = ch !== undefined && pool.some((x) => x.seq > direct.seq && takesIn(ch)(x))
+      if (!stale) { if (canMemo) tplDoneMemo.set(tplId, direct); return direct }
+    }
+    const ch = byTplId.get(tplId)
+    if (!ch || visited.has(tplId) || visited.size >= MAX_RUN_DEPTH) return undefined
+    const ownIn = childInputsOf(ch), scopeIn = ownIn ?? fallbackScopeIn
+    if (!scopeIn) return undefined
+    const chCalls = ch.calls as Inner[]; if (chCalls.length === 0) return undefined
+    const nextVisited = new Set([...visited, tplId])
+    const stepCalls: Array<{ output: unknown; call_id: string }> = [], stepSeqs: number[] = []
+    let lastOut: unknown
+    for (const c of chCalls) {
+      if (c.when !== undefined && !scopeMeetsWhen({ sig: { in: scopeIn }, calls: stepCalls }, c.when)) {
+        stepCalls.push({ output: undefined, call_id: "" })
+        continue
+      }
+      if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
+        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, ownIn !== undefined ? undefined : scopeIn, nextVisited) : undefined
+        if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
+        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
+      } else {
+        const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls })
+        if (b.unbound.length > 0) return undefined
+        const hit = endedLeafByKey.get(callKey(c.shape, b.value))
+        if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
+        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
+      }
+    }
+    if (stepSeqs.length === 0 || pool.some((x) => x.seq > Math.min(...stepSeqs) && takesIn(ch)(x))) return undefined
+    const res = { seq: Math.max(...stepSeqs), out: lastOut }
+    if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, res)
+    return res
   }
   const selBoundIds = new Map<string, Set<string>>()
   for (const h of pool) {
@@ -455,7 +495,7 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
         continue
       }
       if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
-        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref) : undefined
+        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, tup) : undefined
         if (!hit) return false
         stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
       } else {
@@ -491,4 +531,4 @@ export const applicable = async (pool: Row[], skipped: Skipped[] = [], now = Dat
   if (dues.some((at) => at <= now) && ahead.length === 0 && produceFlat.some((c) => c.pointer.type === SHAPE.OUTCOME)) note.overdue = true
   const waitFor: Cand[] = idleNow || ahead.length > 0 ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) } }] : []
   return [...produceFlat, ...(chainedFlat.length > 0 && frontierRow ? call.flat().filter((c) => (byId.get(String(c.from))?.seq ?? Infinity) > frontierRow.seq) : call.flat()), ...chainedFlat, ...run, ...leafRhythms.flat(), ...waitFor]
-}
+})

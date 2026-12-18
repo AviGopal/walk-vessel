@@ -688,4 +688,86 @@ describe("realignment invariants in walk-vessel", () => {
     const gapCands = await applicable([ch as any, reqSchema as any, reqGapSchema as any, citedGap as any], [], Date.now(), { root: citedGap.id })
     expect(gapCands.map((c) => c.id)).toContain("produce/request/gap/ch1")
   })
+
+  test("[MUST-FAIL] recursive tplDoneOf subsumes multi-level composed wrappers, execTemplate deduplicates diamond children, and choices() deduplicates vesselCapability per call without cross-call staleness", async () => {
+    const readCounts = new Map<string, number>()
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "tools" }] } })
+      if (pointer.type === "record_write") return Response.json({ ...pointer.row, id: `w-${Math.random()}`, seq: 999 })
+      if (pointer.type === "fs_read") {
+        const p = String(pointer.path)
+        readCounts.set(p, (readCounts.get(p) ?? 0) + 1)
+        return Response.json(p === "a" ? { next: "c-resolved" } : { ok: true })
+      }
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+
+    const { applicable } = await import("../src/applicable")
+    const { execute } = await import("../src/calls")
+    const { choices } = await import("../src/loop")
+
+    const ask = { shape: "world_changed", id: "w-dag", seq: 1, role: "detector", bound_shape: "hz_lob" }
+    const tplCb8d = { shape: "activity_template", id: "tpl-cb8d", seq: 2, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "fs_read", pointer: { path: "a" } }] }
+    const tpl0586 = { shape: "activity_template", id: "tpl-0586", seq: 3, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "fs_read", pointer: { path: "b" } }] }
+    const tpl608f = { shape: "activity_template", id: "tpl-608f", seq: 4, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: "tpl-cb8d" } }, { shape: "activity_template", pointer: { template_ref: "tpl-0586" } }] }
+    const tpl87e9 = { shape: "activity_template", id: "tpl-87e9", seq: 5, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: "tpl-cb8d" } }, { shape: "activity_template", pointer: { template_ref: "tpl-0586" } }, { shape: "fs_read", pointer: { path: "{{ calls.0.output.next }}" } }] }
+    const tpl84f5 = { shape: "activity_template", id: "tpl-84f5", seq: 6, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: "tpl-cb8d" } }, { shape: "activity_template", pointer: { template_ref: "tpl-87e9" } }] }
+    const tpl891d = { shape: "activity_template", id: "tpl-891d", seq: 7, role: "walk", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: "tpl-608f" } }, { shape: "activity_template", pointer: { template_ref: "tpl-87e9" } }] }
+    const tpls = [tplCb8d, tpl0586, tpl608f, tpl87e9, tpl84f5, tpl891d]
+
+    // Part A: after tpl-87e9 runs (no direct selection/hop for tpl-608f, tpl-84f5, tpl-891d), none of the 6 are offered
+    const sel = { shape: "selection", id: "sel-87e9", seq: 10, role: "walk", root: "w-dag", a: "run/tpl-87e9" }
+    const hCb = { shape: "hop", id: "h-cb", seq: 11, role: "walk", phase: "ended", kind: "run", selection_ref: "sel-87e9", pointer_type: "activity_template", template_ref: "tpl-cb8d", call_id: "c-cb", output: { next: "c-resolved" } }
+    const h05 = { shape: "hop", id: "h-05", seq: 12, role: "walk", phase: "ended", kind: "run", selection_ref: "sel-87e9", pointer_type: "activity_template", template_ref: "tpl-0586", call_id: "c-05", output: { ok: true } }
+    const hCs = { shape: "hop", id: "h-cs", seq: 13, role: "walk", phase: "started", kind: "run", selection_ref: "sel-87e9", pointer_type: "fs_read", call_id: "c-c", args: { path: "c-resolved" } }
+    const hCe = { shape: "hop", id: "h-ce", seq: 14, role: "walk", phase: "ended", kind: "run", selection_ref: "sel-87e9", pointer_type: "fs_read", call_id: "c-c", output: { ok: true } }
+    const afterCands = await applicable([ask as any, ...(tpls as any), sel as any, hCb as any, h05 as any, hCs as any, hCe as any], [], Date.now(), { root: "w-dag" })
+    for (const id of ["tpl-cb8d", "tpl-0586", "tpl-608f", "tpl-87e9", "tpl-84f5", "tpl-891d"]) {
+      expect(afterCands.map((c) => c.id)).not.toContain(`run/${id}`)
+    }
+
+    // Part B: executing diamond tpl-891d on a fresh root invokes shared leaves "a" and "b" once each, plus "c-resolved"
+    const freshAsk = { shape: "world_changed", id: "w-dia", seq: 1, role: "detector", bound_shape: "hz_lob" }
+    const freshCands = await applicable([freshAsk as any, ...(tpls as any)], [], Date.now(), { root: "w-dia" })
+    const diaCand = freshCands.find((c) => c.id === "run/tpl-891d")
+    expect(diaCand).toBeDefined()
+    readCounts.clear()
+    await execute(diaCand!, { shape: "selection", id: "sel-dia", seq: 20, root: "w-dia" } as any, ["w-dia"])
+    expect(readCounts.get("a")).toBe(1)
+    expect(readCounts.get("b")).toBe(1)
+    expect(readCounts.get("c-resolved")).toBe(1)
+
+    // Part C: choices() deduplicates vesselCapability per shape within one call, but refreshes on the next call
+    let capCalls = 0
+    let served = true
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") {
+        capCalls++
+        return Response.json({ content: { vessels: served ? [{ vesselId: "tools" }] : [] } })
+      }
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+
+    const sharedTpls = Array.from({ length: 20 }, (_, i) => ({
+      shape: "activity_template", id: `tpl-cap-${i}`, seq: 10 + i, role: "walk",
+      sig: { in: ["world_changed"], out: ["out"] },
+      calls: [{ shape: "tool_x", pointer: { i } }, { shape: "tool_y", pointer: { i } }],
+    }))
+    const roots = Array.from({ length: 5 }, (_, i) => {
+      const r = { shape: "world_changed", id: `w-cap-${i}`, seq: 100 + i, role: "detector" }
+      return { root: r as any, rows: [r as any] }
+    })
+    const now = Date.now()
+    const opts1 = await choices(sharedTpls as any, roots, now)
+    expect(capCalls).toBeLessThanOrEqual(4)
+    expect(opts1.some((o) => o.cand.id === "run/tpl-cap-0")).toBe(true)
+
+    served = false
+    capCalls = 0
+    const opts2 = await choices([...(sharedTpls as any), { shape: "prior", id: "p-bust", seq: 999, role: "owner", cell: "x", alpha0: 1, beta0: 1 } as any], roots, now + 1)
+    expect(capCalls).toBeGreaterThanOrEqual(2)
+    expect(opts2.some((o) => o.cand.id === "run/tpl-cap-0")).toBe(false)
+  })
 })
