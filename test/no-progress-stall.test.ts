@@ -112,3 +112,19 @@ test("[MUST-FAIL] a passive exposure or horizonObservation row after a stall end
   for (const p of passiveRows) expect(fires([root, endRow, p])).toBe(false)
   expect(fires([root, endRow, person])).toBe(true)
 })
+
+test("[MUST-FAIL] a passive exposure or horizonObservation row after a stall end does not re-arm stalls()' max-hops wake, while a person's change does", async () => {
+  const { stalls } = await import("../src/loop")
+  const shared = [
+    { id: "sr", seq: 1, shape: "stall_rule", role: "owner", after_rows: 1000, ends_after: 2 },
+    { id: "rh", seq: 2, shape: "rhythm", role: "owner", target: "stall", every_ms: 900_000, max_hops_without_progress: 4 },
+  ] as any
+  const root = { id: "r1", seq: 10, shape: "world_changed", role: "person", what: "fix bug" } as any
+  const endRow = { id: "end-1", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "r1", input_refs: ["r1"] } as any
+  const passive = (shape: string): any => ({ id: `x-${shape}`, seq: 61, shape, role: "horizon", root: "r1", input_refs: ["r1"] })
+  const person = { id: "p-1", seq: 61, shape: "world_changed", role: "person", what: "try again", root: "r1", input_refs: ["r1"] } as any
+  const sels = [1, 2, 3, 4].map((i): any => ({ id: `s-${i}`, seq: 61 + i, shape: "selection", role: "walk", root: "r1", a: "call/code_read", input_refs: ["r1"] }))
+  const fires = (rows: any[]): boolean => stalls(shared, [{ root, rows } as any], [], 200, Date.now()).some((r) => r.kind === "stall" && r.reason === "no_progress")
+  for (const p of [passive("exposure"), passive("horizonObservation")]) expect(fires([root, endRow, p, ...sels])).toBe(false)
+  expect(fires([root, endRow, person, ...sels])).toBe(true)
+})
