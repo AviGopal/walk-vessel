@@ -250,8 +250,32 @@ const isAwaitingAnswerOutcome = (rows: Row[], root: Row): boolean => {
   const graded = new Set<string>()
   for (const r of rows) if (r.shape === SHAPE.OUTCOME) for (const id of [r.input_refs, r.evidence_refs].flat()) if (id !== undefined) graded.add(String(id))
   const latestAns = rows.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && (r.root === undefined || String(r.root) === root.id)).sort(bySeq).at(-1)
-  if (latestAns === undefined) return false
-  return !rows.some((x) => x.seq > latestAns.seq && ((x.shape === SHAPE.HOP && x.phase === "ended" && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN)) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && (x.root === undefined || String(x.root) === root.id))))
+  if (latestAns !== undefined) {
+    return !rows.some((x) => x.seq > latestAns.seq && ((x.shape === SHAPE.HOP && x.phase === "ended" && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN)) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && (x.root === undefined || String(x.root) === root.id))))
+  }
+  if (root.role === SHAPE.DETECTOR && root.shape === "world_changed") {
+    const vocab = declaredInputs()
+    const failedSels = new Set(rows.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind !== "skip" && typeof r.selection_ref === "string").map((r) => String(r.selection_ref)))
+    const latestSink = rows.filter((r) => {
+      if (failedSels.has(String(r.selection_ref ?? ""))) return false
+      if (r.root !== undefined && String(r.root) !== root.id) return false
+      if ((r.shape === "conceptStored" || r.shape === "uiViewState") && r.role === SHAPE.WALK) return true
+      if (r.shape === SHAPE.HOP && r.phase === "ended" && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)) {
+        const outSh = (r.output as { shape?: unknown } | undefined)?.shape
+        const pt = typeof r.pointer_type === "string" ? r.pointer_type : ""
+        const mut = vocab !== null && vocab !== undefined && typeof vocab[pt] === "object" && vocab[pt] !== null && (vocab[pt] as Record<string, unknown>)["x-mutates"] === true
+        return outSh === "conceptStored" || outSh === "uiViewState" || mut
+      }
+      return false
+    }).sort(bySeq).at(-1)
+    if (latestSink !== undefined) {
+      return !rows.some((x) => x.seq > latestSink.seq && (x.root === undefined || String(x.root) === root.id) && (
+        (x.shape === SHAPE.FAILURE && x.role === SHAPE.WALK && x.kind !== "skip")
+        || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.shape !== "exposure" && x.shape !== "horizonObservation")
+      ))
+    }
+  }
+  return false
 }
 
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: string[] = []): { base: Row; said: Row[]; ends?: number; from?: Row } => {
