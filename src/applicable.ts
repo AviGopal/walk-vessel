@@ -23,7 +23,7 @@ const argsOf = (p: Record<string, unknown>): Record<string, unknown> => { const 
 
 export type Skipped = { id: string; unserved: string[]; of?: "request" | "produce"; unbound?: string[]; against_refs?: string[] }
 export type Seen = { overdue?: boolean; awaits?: boolean; dues?: number[]; shared?: ReadonlySet<string>; root?: string; head?: number; openCaps?: string[]; nextRhythmAt?: number }
-export const installsRepoOrWalk = (xs: Row[], repo: unknown): boolean => xs.flatMap((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER ? [x.installed].flat().map((i) => (i ?? {}) as { repo?: unknown; vessel?: unknown }) : []).some((e) => (typeof e.repo === "string" && e.repo === repo) || e.vessel === VESSEL_ID)
+export const installsRepoOrWalk = (xs: Row[], repo: unknown): boolean => typeof repo === "string" && repo !== "" && xs.flatMap((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER ? [x.installed].flat().map((i) => (i ?? {}) as { repo?: unknown; vessel?: unknown }) : []).some((e) => e.repo === repo)
 
 export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(), note: Seen = {}, answers: Record<string, string> = {}): Promise<Cand[]> => withCapabilityScope(async () => {
   const have = new Set(pool.map((r) => r.shape)), byId = new Map(pool.map((r) => [r.id, r])), bySeq = (a: Row, b: Row) => a.seq - b.seq

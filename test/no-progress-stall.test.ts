@@ -128,3 +128,33 @@ test("[MUST-FAIL] a passive exposure or horizonObservation row after a stall end
   for (const p of [passive("exposure"), passive("horizonObservation")]) expect(fires([root, endRow, p, ...sels])).toBe(false)
   expect(fires([root, endRow, person, ...sels])).toBe(true)
 })
+
+test("[MUST-FAIL] walk-vessel infra_window does not wake no_progress-ended person asks or other-repo gaps, while still waking walk-vessel repo gaps", async () => {
+  const { applicable } = await import("../src/applicable")
+  const { stalls } = await import("../src/loop")
+  const shared = [
+    { id: "sr", seq: 1, shape: "stall_rule", role: "owner", after_rows: 1000, ends_after: 2 },
+    { id: "rh", seq: 2, shape: "rhythm", role: "owner", target: "stall", every_ms: 900_000, max_hops_without_progress: 4 },
+  ] as any
+  const iwWalk = { id: "iw-w", seq: 61, shape: "infra_window", role: "owner", installed: [{ repo: "walk-vessel", vessel: "walk-vessel" }] } as any
+  const parkedWait = [{ pointer: { shapes: [] }, calls: [], t: "", id: "wait-for", kind: "wait-for" }]
+
+  const personRoot = { id: "p-root", seq: 10, shape: "world_changed", role: "person", what: "check host" } as any
+  const pEnd = { id: "p-end", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "p-root", input_refs: ["p-root"] } as any
+  const pSels = [1, 2, 3, 4].map((i): any => ({ id: `ps-${i}`, seq: 61 + i, shape: "selection", role: "walk", root: "p-root", a: "call/target_inspect", input_refs: ["p-root"] }))
+  const sharedIds = new Set(["iw-w"])
+  expect(await applicable([personRoot, pEnd, iwWalk] as any, [], 200, { root: "p-root", awaits: false, dues: [500], shared: sharedIds } as any)).toEqual(parkedWait)
+  expect(stalls([...shared, iwWalk], [{ root: personRoot, rows: [personRoot, pEnd, ...pSels] } as any], [], 200, Date.now())).toEqual([])
+
+  const hzGap = { id: "g-hz", seq: 10, shape: "gap", role: "detector", gap_id: "hz:1", repo: "horizon-vessel", status: "open" } as any
+  const hzEnd = { id: "hz-end", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "g-hz", input_refs: ["g-hz"] } as any
+  const hzSels = [1, 2, 3, 4].map((i): any => ({ id: `hzs-${i}`, seq: 61 + i, shape: "selection", role: "walk", root: "g-hz", a: "call/code_read", input_refs: ["g-hz"] }))
+  expect(await applicable([hzGap, hzEnd, iwWalk] as any, [], 200, { root: "g-hz", awaits: false, dues: [500], shared: sharedIds } as any)).toEqual(parkedWait)
+  expect(stalls([...shared, iwWalk], [{ root: hzGap, rows: [hzGap, hzEnd, ...hzSels] } as any], [], 200, Date.now())).toEqual([])
+
+  const walkGap = { id: "g-wk", seq: 10, shape: "gap", role: "detector", gap_id: "wk:1", repo: "walk-vessel", status: "open" } as any
+  const wkEnd = { id: "wk-end", seq: 60, shape: "failure", role: "walk", ends: "stall", reason: "no_progress", root: "g-wk", input_refs: ["g-wk"] } as any
+  const wkSels = [1, 2, 3, 4].map((i): any => ({ id: `wks-${i}`, seq: 61 + i, shape: "selection", role: "walk", root: "g-wk", a: "call/code_read", input_refs: ["g-wk"] }))
+  expect(await applicable([walkGap, wkEnd, iwWalk] as any, [], 200, { root: "g-wk", awaits: false, dues: [500], shared: sharedIds } as any)).not.toEqual(parkedWait)
+  expect(stalls([...shared, iwWalk], [{ root: walkGap, rows: [walkGap, wkEnd, ...wkSels] } as any], [], 200, Date.now()).some((r) => r.kind === "stall" && r.reason === "no_progress")).toBe(true)
+})
