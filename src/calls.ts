@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { Skipped } from "./applicable"
-import { type Scope, type Source, bind, scopeMeetsWhen } from "./bind"
+import { type Scope, type Source, bind, lookupArray, scopeMeetsWhen } from "./bind"
 import { DISCOVERY_URL, KEY, ROUTE, SHAPE, VESSEL_ID } from "./config"
 import { callProblem } from "./inputs"
 
 export const MAX_RUN_DEPTH = 4, STARTED = "started", ENDED = "ended", READ_AGAIN_MS = 2_000, READ_WAIT_MS = 60_000
 export type Row = { shape: string; id: string; seq: number; [k: string]: unknown }
-export type Inner = { shape: string; pointer: Record<string, unknown>; when?: Record<string, unknown> }
+export type ForEachSpec = { over: string; as?: string; max_items?: number }
+export type Inner = { shape: string; pointer: Record<string, unknown>; when?: Record<string, unknown>; for_each?: ForEachSpec }
 export type ChildTemplate = { calls: Inner[]; inputs?: Array<Row | undefined> }
 export type Consume = { shape: string; binds: Record<string, string> }
 export type Cand = { id: string; kind: string; pointer: Record<string, unknown>; calls: Inner[]; t: string; from?: string; inputs?: Array<Row | undefined>; children?: Record<string, ChildTemplate>; reads?: string[]; targets?: string[]; frontier?: { id: string; shape: string }; off_path?: true; rhythm?: true; weight?: number; vessel_id?: string; consumed_refs?: string[] }
@@ -204,6 +205,16 @@ const once = async (sel: Row, kind: string, pointer: Record<string, unknown>, ca
       return { ok: false, ...(r.status === 0 || r.status === 408 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504 || unserved !== undefined ? { transientCalleeFailure: true } : {}) }
     }
     const served = kind === SHAPE.CALL || kind === SHAPE.RUN ? await answerServed(String(pointer.type), r.body).catch(() => undefined) : undefined
+    if (served?.shape === "conceptStored") {
+      const cp = typeof pointer.conceptData === "object" && pointer.conceptData !== null && !Array.isArray(pointer.conceptData)
+        ? { ...pointer, ...(pointer.conceptData as Record<string, unknown>) }
+        : pointer
+      const enriched: Record<string, unknown> = { ...served.body }
+      if (typeof cp.summary === "string" && cp.summary.trim() !== "" && typeof enriched.summary !== "string") enriched.summary = cp.summary.trim().slice(0, 500)
+      if (typeof cp.content === "string" && cp.content.trim() !== "" && (typeof enriched.content !== "string" || String(pointer.type) === "concept_create_write")) enriched.content = cp.content.trim().slice(0, 2000)
+      if (typeof cp.subject === "string" && cp.subject.trim() !== "" && enriched.subject === undefined) enriched.subject = cp.subject.trim().slice(0, 300)
+      served.body = enriched
+    }
     await writeRow({ shape: SHAPE.HOP, call_id: callId, phase: ENDED, kind, selection_ref: sel.id, pointer_type: String(pointer.type), ...(args ? { args: bounded(args.args, 512) } : {}), output: bounded(r.body, HOP_OUTPUT_MAX), input_refs: refs, ...(served?.mine && served.its && served.its.size === 0 ? { unrecorded: { shape: served.shape, why: "unserved" } } : {}) })
     if ((kind === SHAPE.CALL || kind === SHAPE.RUN) && typeof r.body === "object" && r.body !== null && !Array.isArray(r.body)) await recordRefreshed(sel, String(pointer.type), body as Record<string, unknown>, callId, stepRefs)
     const answerRow = await recordAnswer(sel, served, callId, stepRefs)
@@ -220,6 +231,36 @@ const execTemplate = async (calls: Inner[], scope: Scope, templateId: string, se
   for (const inner of calls) {
     if (inner.when !== undefined && !scopeMeetsWhen(scope, inner.when)) {
       scope.calls.push({ output: undefined, call_id: "" })
+      continue
+    }
+    if (inner.for_each !== undefined && inner.shape !== SHAPE.ACTIVITY_TEMPLATE) {
+      const arr = lookupArray(scope, inner.for_each.over)
+      if (!arr.found) {
+        await writeRow({ shape: SHAPE.FAILURE, kind: "unbound", selection_ref: sel.id, template_ref: templateId, unbound: [inner.for_each.over], body: `unbound {{ ${inner.for_each.over} }}: no non-empty array in this run`, input_refs: [sel.id] })
+        return { ok: false }
+      }
+      const cap = Math.max(1, Math.min(16, Math.trunc(inner.for_each.max_items ?? 8)))
+      const varName = typeof inner.for_each.as === "string" && inner.for_each.as.trim() !== "" ? inner.for_each.as.trim() : "item"
+      const slice = arr.items.slice(0, cap), outputs: unknown[] = []
+      let lastCallId = "", lastRowId: string | undefined
+      const keepCid = declaresCallId(inner.shape)
+      for (let idx = 0; idx < slice.length; idx++) {
+        const iterCallId = crypto.randomUUID()
+        const b = bind(inner.pointer, { ...scope, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
+        if (b.unbound.length > 0) {
+          await writeRow({ shape: SHAPE.FAILURE, kind: "unbound", selection_ref: sel.id, template_ref: templateId, unbound: b.unbound, body: `unbound ${b.unbound.map((p) => `{{ ${p} }}`).join(", ")}: no such field in this run`, input_refs: [sel.id] })
+          return { ok: false }
+        }
+        const args = b.value as Record<string, unknown>
+        const boundIds = [...new Set(b.sources.map((s) => s.from))]
+        const stepRefs = [...new Set([...(typeof sel.root === "string" ? [sel.root] : []), ...boundIds])]
+        const res = await once(sel, SHAPE.RUN, { ...lessTransport(args, keepCid), ...(keepCid ? {} : { call_id: iterCallId }), type: inner.shape, input_refs: args.via_ref !== undefined ? pool : stepRefs, selection_ref: sel.id }, iterCallId, { args, bound: b.sources }, stepRefs, boundIds)
+        if (!res.ok) return { ok: false, ...(res.transientCalleeFailure ? { transientCalleeFailure: true } : {}) }
+        const outVal = typeof res.body === "object" && res.body !== null && !Array.isArray(res.body) && !("call_id" in res.body) ? { ...(res.body as Record<string, unknown>), call_id: iterCallId } : res.body
+        outputs.push(outVal); lastCallId = iterCallId; if (res.answerRow) lastRowId = res.answerRow.id
+      }
+      const agg = { items: outputs, count: outputs.length }
+      scope.calls.push({ output: agg, call_id: lastCallId, ...(lastRowId ? { row_id: lastRowId } : {}) }); lastOutput = agg
       continue
     }
     const callId = crypto.randomUUID(), b = bind(inner.pointer, scope)

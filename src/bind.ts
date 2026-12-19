@@ -1,22 +1,40 @@
 // SPDX-License-Identifier: MIT
 import type { Row } from "./calls"
 
-export type Scope = { sig: { in: Array<Row | undefined> }; calls: Array<{ output: unknown; call_id: string; row_id?: string }> }
+export type Scope = { sig: { in: Array<Row | undefined> }; calls: Array<{ output: unknown; call_id: string; row_id?: string }>; each?: { name: string; value: unknown; from: string; index: number } }
 export type Source = { placeholder: string; from: string }
 export type Bound = { value: unknown; sources: Source[]; unbound: string[] }
 
 const PLACEHOLDER = /\{\{([^{}]*)\}\}/g, WHOLE = /^\{\{([^{}]*)\}\}$/
 const isPath = (inner: string): boolean => /^(sig|calls)[.[]/.test(inner.trim())
+const isScopePath = (inner: string, scope?: Scope): boolean => {
+  const t = inner.trim()
+  if (isPath(t)) return true
+  const nm = scope?.each?.name
+  return typeof nm === "string" && nm !== "" && (t === nm || t.startsWith(`${nm}.`) || t.startsWith(`${nm}[`))
+}
 const steps = (p: string): string[] => p.trim().replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean)
 
 const lookup = (scope: Scope, path: string): { found: boolean; value?: unknown; from?: string } => {
   const keys = steps(path)
+  if (scope.each !== undefined && keys.length >= 1 && keys[0] === scope.each.name) {
+    let cur: unknown = scope.each.value
+    for (const k of keys.slice(1)) {
+      if (typeof cur !== "object" || cur === null || !Object.hasOwn(cur, k)) return { found: false }
+      cur = (cur as Record<string, unknown>)[k]
+    }
+    return cur === undefined || cur === null || cur === "" ? { found: false } : { found: true, value: cur, from: scope.each.from }
+  }
   if (keys.length < 3 || !((keys[0] === "sig" && keys[1] === "in") || keys[0] === "calls")) return { found: false }
   const isSig = keys[0] === "sig", idx = isSig ? keys[2] : keys[1], head = isSig ? scope.sig.in[Number(idx)] : scope.calls[Number(idx)], rest = keys.slice(isSig ? 3 : 2)
   if (head === undefined || !/^\d+$/.test(idx) || rest.length === 0) return { found: false }
   let cur: unknown = head
   for (const k of rest) { if (typeof cur !== "object" || cur === null || !Object.hasOwn(cur, k)) return { found: false }; cur = (cur as Record<string, unknown>)[k] }
   return cur === undefined || cur === null || cur === "" ? { found: false } : { found: true, value: cur, from: isSig ? String((head as Row).id) : String((head as { row_id?: string; call_id: string }).row_id ?? (head as { call_id: string }).call_id) }
+}
+export const lookupArray = (scope: Scope, path: string): { found: boolean; items: unknown[]; from: string } => {
+  const r = lookup(scope, path)
+  return r.found && Array.isArray(r.value) && r.value.length > 0 ? { found: true, items: r.value, from: String(r.from ?? "") } : { found: false, items: [], from: "" }
 }
 
 export const placeholders = (v: unknown): string[] => typeof v === "string" ? [...v.matchAll(PLACEHOLDER)].map((m) => m[1].trim()).filter(isPath)
@@ -28,12 +46,12 @@ export const bind = (value: unknown, scope: Scope): Bound => {
     if (typeof v === "string") {
       if (!v.includes("{{")) return v
       const whole = WHOLE.exec(v)
-      if (whole && isPath(whole[1])) {
+      if (whole && isScopePath(whole[1], scope)) {
         const r = lookup(scope, whole[1]); if (!r.found) { unbound.push(whole[1].trim()); return v }
         sources.push({ placeholder: whole[1].trim(), from: String(r.from) }); return r.value
       }
       return v.replace(PLACEHOLDER, (m, path: string) => {
-        if (!isPath(path)) return m
+        if (!isScopePath(path, scope)) return m
         const r = lookup(scope, path); if (!r.found) { unbound.push(path.trim()); return m }
         sources.push({ placeholder: path.trim(), from: String(r.from) }); return typeof r.value === "string" ? r.value : JSON.stringify(r.value)
       })

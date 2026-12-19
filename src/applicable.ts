@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type Scope, bind, inputTuplesOf, inputsOf, placeholders, repoOf, scopeMeetsWhen } from "./bind"
+import { type Scope, bind, inputTuplesOf, inputsOf, lookupArray, meetsGuard, placeholders, repoOf, scopeMeetsWhen } from "./bind"
 import { type Cand, type ChildTemplate, ENDED, type Inner, MAX_RUN_DEPTH, type Row, STARTED, declaredConsumes, declaredInputs, exists, liveVessels, withCapabilityScope } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { callProblem, shownValue } from "./inputs"
@@ -201,11 +201,38 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     if (!isValidOpenInput(inShape)) continue
     descByInput.set(inShape, [...(descByInput.get(inShape) ?? []), s])
   }
+  const activeTplsAll = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in))
   const interpolateCands = awaitingOutcome ? [] : (await Promise.all([...descByInput.entries()].sort(([a], [b]) => a.localeCompare(b)).map(async ([inShape, group]): Promise<Cand[]> => {
-    const inRows = pool.filter((r) => r.shape === inShape && onThisRoot(r))
+    const inRows = pool.filter((r) => r.shape === inShape && onThisRoot(r) && (note.root === undefined || rootRow === undefined || inShape !== rootRow.shape || r.id === note.root || sameGap(r)))
     if (inRows.length === 0) return []
+    const matchingGroup = group.filter((s) => {
+      const e0 = [s.inputs ?? []].flat()[0]
+      const w = typeof e0 === "object" && e0 !== null ? (e0 as { where?: unknown }).where : undefined
+      if (typeof w === "object" && w !== null && !Array.isArray(w)) {
+        if (!inRows.some((r) => Object.entries(w as Record<string, unknown>).every(([k, v]) => fieldMeets(r, k, v)))) return false
+      }
+      const tgt = String(s.target)
+      const consumers = activeTplsAll.filter((t) => ((t.sig as { in: unknown[] }).in).map(String).includes(tgt))
+      if (consumers.length > 0 && rootRow !== undefined) {
+        const anyCompatible = consumers.some((t) => {
+          const sw = (t.sig as { where?: unknown }).where
+          if (!Array.isArray(sw)) return true
+          const sigIn = ((t.sig as { in: unknown[] }).in).map(String)
+          return sigIn.every((sh, idx) => {
+            const g = sw[idx] as Record<string, unknown> | null | undefined
+            if (!g || typeof g !== "object") return true
+            if (sh === inShape) return inRows.some((r) => meetsGuard(r, g))
+            if (sh === tgt && "bound_shape" in g) return meetsGuard(rootRow, { bound_shape: g.bound_shape })
+            return true
+          })
+        })
+        if (!anyCompatible) return false
+      }
+      return true
+    })
+    if (matchingGroup.length === 0) return []
     const newestInSeq = Math.max(-1, ...inRows.map((r) => r.seq))
-    const targets = [...new Set(group.map((s) => String(s.target)))].sort(), prefix = `${SHAPE.PRODUCE}/${SHAPE.INTERPOLATE}/${inShape}/`
+    const targets = [...new Set(matchingGroup.map((s) => String(s.target)))].sort(), prefix = `${SHAPE.PRODUCE}/${SHAPE.INTERPOLATE}/${inShape}/`
     const alreadyEnded = pool.some((x) => ((x.shape === SHAPE.SELECTION && String(x.a).startsWith(prefix) && endedProd.has(x.id)) || targets.includes(String(x.shape))) && x.seq > newestInSeq)
     const failedChs = new Set(pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a).startsWith(prefix) && x.seq > newestInSeq && failedProd.has(x.id)).map((x) => String(x.a).slice(prefix.length)))
     const workStartedAfterIn = pool.some((x) => x.seq > newestInSeq && (x.shape === SHAPE.REQUEST || informs(x)))
@@ -394,7 +421,15 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const unboundIn = (calls: Inner[], scopeIn: Array<Row | undefined>, seenSet: ReadonlySet<string>, depth: number): string[] => {
     const scope: Scope = { sig: { in: scopeIn }, calls: [] }, out: string[] = []
     for (const c of calls) {
-      for (const p of placeholders(c.pointer)) if (!/^calls[.[]/.test(p) && bind(`{{${p}}}`, scope).unbound.length > 0) out.push(p)
+      if (c.for_each?.over !== undefined && !/^calls[.[]/.test(c.for_each.over)) {
+        if (!lookupArray(scope, c.for_each.over).found) out.push(c.for_each.over)
+      }
+      const eachName = c.for_each !== undefined ? (typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item") : undefined
+      for (const p of placeholders(c.pointer)) {
+        if (/^calls[.[]/.test(p)) continue
+        if (eachName !== undefined && (p === eachName || p.startsWith(`${eachName}.`) || p.startsWith(`${eachName}[`))) continue
+        if (bind(`{{${p}}}`, scope).unbound.length > 0) out.push(p)
+      }
       if (c.shape === SHAPE.ACTIVITY_TEMPLATE) { const ref = tplRefOf(c), ch = ref ? byTplId.get(ref) : undefined; if (ref && ch && !seenSet.has(ref) && depth < MAX_RUN_DEPTH && (c.pointer as { inputs?: unknown }).inputs === undefined) out.push(...unboundIn(ch.calls as Inner[], childInputsOf(ch) ?? scopeIn, new Set([...seenSet, ref]), depth + 1)) }
     }
     return [...new Set(out)]
@@ -468,6 +503,21 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
         const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, ownIn !== undefined ? undefined : scopeIn, nextVisited) : undefined
         if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
         stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
+      } else if (c.for_each !== undefined) {
+        const arr = lookupArray({ sig: { in: scopeIn }, calls: stepCalls }, c.for_each.over)
+        if (!arr.found) return undefined
+        const cap = Math.max(1, Math.min(16, Math.trunc(c.for_each.max_items ?? 8)))
+        const varName = typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item"
+        const slice = arr.items.slice(0, cap), outs: unknown[] = []
+        for (let idx = 0; idx < slice.length; idx++) {
+          const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
+          if (b.unbound.length > 0) return undefined
+          const hit = endedLeafByKey.get(callKey(c.shape, b.value))
+          if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
+          stepSeqs.push(hit.seq); outs.push(hit.out)
+        }
+        const agg = { items: outs, count: outs.length }
+        stepCalls.push({ output: agg, call_id: "" }); lastOut = agg
       } else {
         const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls })
         if (b.unbound.length > 0) return undefined
@@ -503,7 +553,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
       else if (failed.length === 0 && (multiTuple || !pool.some((x) => x.seq > last.seq && takesIn(r)(x)))) return true
     }
     const calls = r.calls as Inner[]; if (calls.length === 0) return false
-    const hasWhen = calls.some((c) => c.when !== undefined)
+    const hasWhen = calls.some((c) => c.when !== undefined || c.for_each !== undefined)
     if (!hasWhen) {
       const b0 = bind(calls[0].pointer, { sig: { in: tup }, calls: [] })
       if (b0.unbound.length === 0 && settled(callKey(calls[0].shape, b0.value), takesIn(r)) !== undefined) return true
@@ -523,6 +573,20 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
         const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, tup) : undefined
         if (!hit) return false
         stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
+      } else if (c.for_each !== undefined) {
+        const arr = lookupArray({ sig: { in: tup }, calls: stepCalls }, c.for_each.over)
+        if (!arr.found) return false
+        const cap = Math.max(1, Math.min(16, Math.trunc(c.for_each.max_items ?? 8)))
+        const varName = typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item"
+        const slice = arr.items.slice(0, cap), outs: unknown[] = []
+        for (let idx = 0; idx < slice.length; idx++) {
+          const b = bind(c.pointer, { sig: { in: tup }, calls: stepCalls, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
+          if (b.unbound.length > 0) return false
+          const hit = endedLeafByKey.get(callKey(c.shape, b.value))
+          if (!hit) return false
+          stepSeqs.push(hit.seq); outs.push(hit.out)
+        }
+        stepCalls.push({ output: { items: outs, count: outs.length }, call_id: "" })
       } else {
         const b = bind(c.pointer, { sig: { in: tup }, calls: stepCalls })
         if (b.unbound.length > 0) return false
