@@ -143,5 +143,33 @@ describe("walk-vessel empirical usd cost-aware selection & removal of detector z
       const c2 = await applicable([ch, sReq, wc, selSink, hopSink], [], Date.now(), { root: "wc1", shared })
       expect(c2.map((c) => c.id)).toContain("produce/request/ch1")
     })
+
+    test("[MUST-FAIL] detector world_changed competes against $0 wait-for: cold-start paid produce explores, collapsed paid produce sleeps at $0", async () => {
+      const { choices } = await import("../src/loop")
+      const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [] }
+      const sReq = { shape: "shape_schema", id: "s-req", seq: 2, role: "owner", target: "request", inputs: ["world_changed"] }
+      const wc = { shape: "world_changed", id: "wc-noise", seq: 3, role: "detector", summary: "passive feed tick" }
+      const opts = await choices([ch as any, sReq as any], [{ root: wc as any, rows: [wc as any], awaits: true }], Date.now())
+      const prodIdx = opts.findIndex((o) => o.cand.id === "produce/request/ch1")
+      const waitIdx = opts.findIndex((o) => o.cand.kind === "wait-for")
+      expect(prodIdx).toBeGreaterThanOrEqual(0)
+      expect(waitIdx).toBeGreaterThanOrEqual(0)
+
+      // Cold-start paid produce (Beta(1,1), $0.005) beats $0 wait-for to explore
+      let coldExplore = 0
+      for (let s = 1; s <= 40; s++) {
+        const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, usd: 0 } : { alpha: 1, beta: 1, usd: 0.005 })
+        if (choose(s, opts, posts) === prodIdx) coldExplore++
+      }
+      expect(coldExplore).toBeGreaterThanOrEqual(36)
+
+      // Collapsed paid produce (Beta(1,6), $0.005) loses to $0 wait-for (>90% sleep)
+      let collapsedSleep = 0
+      for (let s = 1; s <= 40; s++) {
+        const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, usd: 0 } : { alpha: 1, beta: 6, usd: 0.005 })
+        if (choose(s, opts, posts) === waitIdx) collapsedSleep++
+      }
+      expect(collapsedSleep).toBeGreaterThanOrEqual(36)
+    })
   })
 })

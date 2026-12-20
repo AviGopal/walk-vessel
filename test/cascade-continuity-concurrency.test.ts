@@ -106,7 +106,7 @@ describe("Multi-step unmet pre-flight and unservedParked hold", () => {
 })
 
 describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral prefix slice, and unblocks weight", () => {
-  test("[MUST-FAIL] llm_completion 502 cools failing channel while keeping healthy sibling and single-channel fallback", async () => {
+  test("[MUST-FAIL] llm_completion 402/502 cools failing channel while keeping healthy sibling, and sleeps with 0 produce/* channels until cooldown expiry when all channels fail", async () => {
     const { applicable } = await import("../src/applicable")
     const realFetch = globalThis.fetch
     globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v1" }] } })) as unknown as typeof fetch
@@ -117,13 +117,19 @@ describe("Channel cooldown, post-unserved park, unscoped suppression, ephemeral 
       const sc = r("shape_schema", "owner", 3, { target: "request", variant: "gap", inputs: ["gap"] })
       const gap = r("gap", "detector", 4, { gap_id: "g:cc", status: "open" }, "g-cc")
       const selBad = r("selection", "walk", 5, { a: "produce/request/gap/ch-bad", root: "g-cc" }, "sel-bad")
-      const failBad = { ...r("failure", "walk", 6, { selection_ref: "sel-bad", status: 502, unserved: "llm_completion", root: "g-cc" }), t: new Date(now - 10_000).toISOString() } as Row
+      const failT = now - 10_000
+      const failBad = { ...r("failure", "walk", 6, { selection_ref: "sel-bad", status: 402, unserved: "llm_completion", root: "g-cc" }), t: new Date(failT).toISOString() } as Row
       const cands = await applicable([ch1, ch2, sc, gap, selBad, failBad], [], now, { root: "g-cc" })
       expect(cands.map((c) => c.id)).toContain("produce/request/gap/ch-ok")
       expect(cands.map((c) => c.id)).not.toContain("produce/request/gap/ch-bad")
-      // Single-channel fallback never drops the only channel
-      const single = await applicable([ch1, sc, gap, selBad, failBad], [], now, { root: "g-cc" })
-      expect(single.map((c) => c.id)).toContain("produce/request/gap/ch-bad")
+      // When all channels are in cooldown (e.g. 402 insufficient credits), 0 produce/* retries are offered and nextRhythmAt schedules wake at cooldown expiry
+      const seenSingle: { root: string; nextRhythmAt?: number } = { root: "g-cc" }
+      const single = await applicable([ch1, sc, gap, selBad, failBad], [], now, seenSingle)
+      expect(single.some((c) => c.kind === "produce")).toBe(false)
+      expect(seenSingle.nextRhythmAt).toBe(failT + 360_000)
+      // Once cooldown expires, the channel is offered again
+      const afterCool = await applicable([ch1, sc, gap, selBad, failBad], [], failT + 360_001, { root: "g-cc" })
+      expect(afterCool.map((c) => c.id)).toContain("produce/request/gap/ch-bad")
     } finally { globalThis.fetch = realFetch }
   })
 

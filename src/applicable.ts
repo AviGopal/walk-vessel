@@ -9,10 +9,9 @@ const NON_PROJECTABLE_INPUTS = new Set<string>([
   "answer", "due", "request", "request_acts", "owner_seeded", "owner_template_seed", "outcome", "activity_template", "gap", "gapObservation", "gap_observation",
   "stability", "person_wait", "ask_state", "authentication", "failure", "hop", "selection", "posterior", "record_lapsed", "record_read", "record_summary",
   "record_wait", "record_wait_exact", "record_write", "channel", "shape_schema", "shape_description", "arm", "prior", "requires", "credits", "repository",
-  "rhythm", "failure_rule", "infra_window", "hold_fact", "wait_bound", "stall_rule", "suite_bound",
-  "interpolate", "produce", "llm_completion", "llmModelPolicy", "llmModelPolicy_write", "shapeDescriptions", "shapeProducers", "vesselCapability",
-  "vesselEndpoint", "vesselHealth", "vesselList", "vesselRegistry", "conceptSearch", "capabilityObservation", "surface_watch", "target_watch",
-  "target_probe", "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
+  "rhythm", "failure_rule", "infra_window", "hold_fact", "wait_bound", "stall_rule", "suite_bound", "interpolate", "produce", "llm_completion",
+  "shapeDescriptions", "shapeProducers", "vesselCapability", "vesselEndpoint", "vesselHealth", "vesselList", "vesselRegistry",
+  "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
 ])
 const SHAPE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/, TARGET_ID_RE = /^[a-z][a-z0-9_]{2,63}$/, HEX_ID_RE = /^[0-9a-f]{16,}$/i
 const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape) : String(e)
@@ -35,7 +34,17 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const rawLiveCh = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true)
   const chServed = new Map(await Promise.all([...new Set(rawLiveCh.flatMap(chCallTypes))].map(async (t) => [t, await exists(t)] as const)))
   const liveCh = rawLiveCh.filter((c) => chCallTypes(c).every((t) => chServed.get(t) === true))
-  const coolCh = new Set(pool.filter((f) => f.shape === SHAPE.FAILURE && f.unserved === "llm_completion" && now - ts(f.t) < 360_000).map((f) => String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1))), channels = liveCh.some((c) => !coolCh.has(c.id)) ? liveCh.filter((c) => !coolCh.has(c.id)) : liveCh
+  const coolUntilByCh = new Map<string, number>()
+  for (const f of pool) {
+    if (f.shape !== SHAPE.FAILURE || f.unserved !== "llm_completion") continue
+    const exp = ts(f.t) + 360_000, chId = String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1) ?? ""
+    if (chId !== "" && Number.isFinite(exp) && exp > now) coolUntilByCh.set(chId, Math.max(coolUntilByCh.get(chId) ?? 0, exp))
+  }
+  const channels = liveCh.filter((c) => !coolUntilByCh.has(c.id))
+  if (liveCh.length > 0 && channels.length === 0) {
+    const minExp = Math.min(...liveCh.map((c) => coolUntilByCh.get(c.id) ?? Infinity))
+    if (Number.isFinite(minExp)) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, minExp)
+  }
 
   const fieldMeets = (r: Row, k: string, v: unknown, ptr?: Record<string, unknown>): boolean => {
     if (typeof v === "object" && v !== null && !Array.isArray(v)) {
@@ -217,10 +226,17 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     return availChannels.map((ch): Cand => ({ ...base, id: `${SHAPE.PRODUCE}/${SHAPE.INTERPOLATE}/${inShape}/${ch.id}`, kind: SHAPE.PRODUCE, pointer: { type: SHAPE.INTERPOLATE, shape: SHAPE.INTERPOLATE, variant: inShape, allowed_targets: targets, via_ref: ch.id }, reads: [inShape], targets }))
   }))).flat()
 
+  const ended = new Set(pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
+  for (const f of pool.filter(spoke)) ended.add(String(f.selection_ref))
+  const lastDetRunDoneSeq = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
+    ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "").startsWith(`${SHAPE.RUN}/`) && ended.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1)
+    : -1
+  const detRunSettled = lastDetRunDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetRunDoneSeq && !pool.some((x) => x.seq > lastDetRunDoneSeq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || spoke(x) || isStallSignal(x)))
   const produce = await Promise.all(ready.filter((s) => {
     if (s.role === SHAPE.DESCRIBED || isSelfVerdictSchema(s)) return false
     const target = String(s.target)
     if (awaitingOutcome && !paced.has(target) && target !== "answer" && target !== SHAPE.OUTCOME && target !== SHAPE.DUE) return false
+    if (detRunSettled && !paced.has(target) && (target === SHAPE.REQUEST || target === "answer")) return false
     if (target === "answer" && hasReadyRequest && !declined) return false
     if (target === SHAPE.REQUEST && (declined || interpolateCands.length > 0)) return false
     const unFails = pool.filter((f) => isUnservedFailure(f) && f.unserved !== "llm_completion" && !isCleared(String(f.unserved), f.seq, f.call))
@@ -235,8 +251,6 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     return channels.filter(() => served).map((ch): Cand => ({ ...base, id: [SHAPE.PRODUCE, target, ...(v ? [v] : []), ch.id].join("/"), kind: SHAPE.PRODUCE, pointer: { type: target, shape: target, via_ref: ch.id, ...(v ? { variant: v } : {}) }, reads: readShapes, ...(paced.has(target) ? { rhythm: true as const } : {}) }))
   }))
 
-  const ended = new Set(pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
-  for (const f of pool.filter(spoke)) ended.add(String(f.selection_ref))
   const answered = new Set(pool.filter((r) => r.shape === SHAPE.SELECTION && r.from !== undefined && ended.has(r.id)).map((r) => String(r.from)))
   const latestReq = new Map<string, Row>()
   for (const r of declined ? [] : requests.filter(callable)) latestReq.set(String((r.pointer as { type: string }).type), r)
@@ -453,6 +467,38 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     }
     return best
   }
+  const simSteps = (calls: Inner[], scopeIn: Array<Row | undefined>, subFallback?: Array<Row | undefined>, nextVisited?: ReadonlySet<string>): { status: "ok"; seqs: number[]; lastOut: unknown } | { status: "miss" | "unbound" } => {
+    const stepCalls: Array<{ output: unknown; call_id: string }> = [], seqs: number[] = []
+    let lastOut: unknown
+    for (const c of calls) {
+      if (c.when !== undefined && !scopeMeetsWhen({ sig: { in: scopeIn }, calls: stepCalls }, c.when)) { stepCalls.push({ output: undefined, call_id: "" }); continue }
+      if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
+        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, subFallback, nextVisited) : undefined
+        if (!hit) return { status: "miss" }
+        seqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
+      } else if (c.for_each !== undefined) {
+        const arr = lookupArray({ sig: { in: scopeIn }, calls: stepCalls }, c.for_each.over)
+        if (!arr.found) return { status: "unbound" }
+        const cap = Math.max(1, Math.min(16, Math.trunc(c.for_each.max_items ?? 8))), varName = typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item"
+        const slice = arr.items.slice(0, cap), outs: unknown[] = []
+        for (let idx = 0; idx < slice.length; idx++) {
+          const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
+          if (b.unbound.length > 0) return { status: "unbound" }
+          const hit = endedLeafByKey.get(callKey(c.shape, b.value))
+          if (!hit) return { status: "miss" }
+          seqs.push(hit.seq); outs.push(hit.out)
+        }
+        lastOut = { items: outs, count: outs.length }; stepCalls.push({ output: lastOut, call_id: "" })
+      } else {
+        const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls })
+        if (b.unbound.length > 0) return { status: "unbound" }
+        const hit = endedLeafByKey.get(callKey(c.shape, b.value))
+        if (!hit) return { status: "miss" }
+        seqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
+      }
+    }
+    return { status: "ok", seqs, lastOut }
+  }
   const tplDoneOf = (tplId: string, fallbackScopeIn?: Array<Row | undefined>, visited: ReadonlySet<string> = new Set()): { seq: number; out: unknown } | undefined => {
     const canMemo = fallbackScopeIn === undefined && visited.size === 0
     if (canMemo && tplDoneMemo.has(tplId)) return tplDoneMemo.get(tplId) ?? undefined
@@ -467,43 +513,10 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     const ownIn = childInputsOf(ch), scopeIn = ownIn ?? fallbackScopeIn
     if (!scopeIn) return undefined
     const chCalls = ch.calls as Inner[]; if (chCalls.length === 0) return undefined
-    const nextVisited = new Set([...visited, tplId])
-    const stepCalls: Array<{ output: unknown; call_id: string }> = [], stepSeqs: number[] = []
-    let lastOut: unknown
-    for (const c of chCalls) {
-      if (c.when !== undefined && !scopeMeetsWhen({ sig: { in: scopeIn }, calls: stepCalls }, c.when)) {
-        stepCalls.push({ output: undefined, call_id: "" })
-        continue
-      }
-      if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
-        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, ownIn !== undefined ? undefined : scopeIn, nextVisited) : undefined
-        if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
-      } else if (c.for_each !== undefined) {
-        const arr = lookupArray({ sig: { in: scopeIn }, calls: stepCalls }, c.for_each.over)
-        if (!arr.found) return undefined
-        const cap = Math.max(1, Math.min(16, Math.trunc(c.for_each.max_items ?? 8)))
-        const varName = typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item"
-        const slice = arr.items.slice(0, cap), outs: unknown[] = []
-        for (let idx = 0; idx < slice.length; idx++) {
-          const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
-          if (b.unbound.length > 0) return undefined
-          const hit = endedLeafByKey.get(callKey(c.shape, b.value))
-          if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
-          stepSeqs.push(hit.seq); outs.push(hit.out)
-        }
-        const agg = { items: outs, count: outs.length }
-        stepCalls.push({ output: agg, call_id: "" }); lastOut = agg
-      } else {
-        const b = bind(c.pointer, { sig: { in: scopeIn }, calls: stepCalls })
-        if (b.unbound.length > 0) return undefined
-        const hit = endedLeafByKey.get(callKey(c.shape, b.value))
-        if (!hit) { if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" }); lastOut = hit.out
-      }
-    }
-    if (stepSeqs.length === 0 || pool.some((x) => x.seq > Math.min(...stepSeqs) && takesIn(ch)(x))) return undefined
-    const res = { seq: Math.max(...stepSeqs), out: lastOut }
+    const sim = simSteps(chCalls, scopeIn, ownIn !== undefined ? undefined : scopeIn, new Set([...visited, tplId]))
+    if (sim.status !== "ok") { if (sim.status === "miss" && canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, null); return undefined }
+    if (sim.seqs.length === 0 || pool.some((x) => x.seq > Math.min(...sim.seqs) && takesIn(ch)(x))) return undefined
+    const res = { seq: Math.max(...sim.seqs), out: sim.lastOut }
     if (canMemo && ownIn !== undefined) tplDoneMemo.set(tplId, res)
     return res
   }
@@ -539,39 +552,8 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
         if (lastSeq !== undefined && (multiTuple || !pool.some((x) => x.seq > lastSeq && takesIn(r)(x)))) return true
       }
     }
-    const stepCalls: Array<{ output: unknown; call_id: string }> = [], stepSeqs: number[] = []
-    for (const c of calls) {
-      if (c.when !== undefined && !scopeMeetsWhen({ sig: { in: tup }, calls: stepCalls }, c.when)) {
-        stepCalls.push({ output: undefined, call_id: "" })
-        continue
-      }
-      if (c.shape === SHAPE.ACTIVITY_TEMPLATE) {
-        const ref = tplRefOf(c), hit = ref ? tplDoneOf(ref, tup) : undefined
-        if (!hit) return false
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
-      } else if (c.for_each !== undefined) {
-        const arr = lookupArray({ sig: { in: tup }, calls: stepCalls }, c.for_each.over)
-        if (!arr.found) return false
-        const cap = Math.max(1, Math.min(16, Math.trunc(c.for_each.max_items ?? 8)))
-        const varName = typeof c.for_each.as === "string" && c.for_each.as.trim() !== "" ? c.for_each.as.trim() : "item"
-        const slice = arr.items.slice(0, cap), outs: unknown[] = []
-        for (let idx = 0; idx < slice.length; idx++) {
-          const b = bind(c.pointer, { sig: { in: tup }, calls: stepCalls, each: { name: varName, value: slice[idx], from: arr.from, index: idx } })
-          if (b.unbound.length > 0) return false
-          const hit = endedLeafByKey.get(callKey(c.shape, b.value))
-          if (!hit) return false
-          stepSeqs.push(hit.seq); outs.push(hit.out)
-        }
-        stepCalls.push({ output: { items: outs, count: outs.length }, call_id: "" })
-      } else {
-        const b = bind(c.pointer, { sig: { in: tup }, calls: stepCalls })
-        if (b.unbound.length > 0) return false
-        const hit = endedLeafByKey.get(callKey(c.shape, b.value))
-        if (!hit) return false
-        stepSeqs.push(hit.seq); stepCalls.push({ output: hit.out, call_id: "" })
-      }
-    }
-    return stepSeqs.length > 0 && (multiTuple || !pool.some((x) => x.seq > Math.min(...stepSeqs) && takesIn(r)(x)))
+    const sim = simSteps(calls, tup, tup)
+    return sim.status === "ok" && sim.seqs.length > 0 && (multiTuple || !pool.some((x) => x.seq > Math.min(...sim.seqs) && takesIn(r)(x)))
   }
   const externalSinceDecline = (r: Row): boolean => !declined || pool.some((x) => x.seq > declinedSeq && takesIn(r)(x) && x.role !== SHAPE.DESCRIBED)
   const produceFlat = [...produce.flat(), ...interpolateCands]

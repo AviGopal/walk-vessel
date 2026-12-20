@@ -45,6 +45,7 @@ export const choices = (shared: Row[], roots: EpRoot[], now = Date.now(), answer
     const boundTag = typeof root.bound_shape === "string" && /^[A-Za-z0-9_.:-]+$/.test(root.bound_shape) ? [`bound:${root.bound_shape}`] : []
     const tail = [...catTag, ...boundTag, `asker:${String(root.role)}`], rootCell = `root:${String(root.shape)}|asker:${String(root.role)},id:${root.id}`
     const epExtraShapes = root.shape === SHAPE.ARM ? [] : [...new Set(rows.filter((r) => r.role === SHAPE.DESCRIBED && r.shape !== SHAPE.REQUEST && r.shape !== "answer" && r.shape !== SHAPE.OUTCOME && r.shape !== SHAPE.DUE && r.shape !== SHAPE.ACTIVITY_TEMPLATE && r.shape !== SHAPE.SHAPE_SCHEMA).map((r) => String(r.shape)))].sort().slice(0, 6)
+    const beforeLen = out.length
     for (const cand of foundCands) {
       const leafCalls = (cs: typeof cand.calls): typeof cand.calls => cs.flatMap((c) => c.shape === SHAPE.ACTIVITY_TEMPLATE ? leafCalls(cand.children?.[String((c.pointer as { template_ref?: unknown })?.template_ref ?? "")]?.calls ?? []) : [c])
       const candOut = cand.kind === SHAPE.CALL ? [answers[String(cand.pointer.type ?? cand.id.slice(5).split("@")[0])]].filter(Boolean)
@@ -56,10 +57,14 @@ export const choices = (shared: Row[], roots: EpRoot[], now = Date.now(), answer
       if (cand.kind !== SHAPE.WAIT_FOR) { out.push(o); continue }
       const prev = waits.get(cand.id); if (!prev || Number(cand.pointer.until ?? Infinity) < Number(prev.cand.pointer.until ?? Infinity)) waits.set(cand.id, o)
     }
+    if (!rootOverdue && root.role === SHAPE.DETECTOR && root.shape !== "gap" && out.length > beforeLen) {
+      const cand: Cand = { pointer: { shapes: [] }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
+      out.push({ cand, pool, context: ["idle"], cell: `${cand.id}|idle`, skipped: [], root: root.id, rootCell })
+    }
   }
   const sDue = stallDue(shared, roots.filter(({ root }) => !moving.has(root.id)), now), due = sDue !== undefined && nextRhy !== undefined ? Math.min(sDue, nextRhy) : (sDue ?? nextRhy)
   const capped = (o: Option): Option => due === undefined ? o : { ...o, cand: { ...o.cand, pointer: { ...o.cand.pointer, until: Math.max(now, Math.min(Number(o.cand.pointer.until ?? Infinity), due)) } } }
-  const offered = out.length > 0 ? out : overdue ? [] : [...waits.values()].map(capped)
+  const offered = out.length > 0 ? out.map((o) => o.cand.kind === SHAPE.WAIT_FOR ? capped(o) : o) : overdue ? [] : [...waits.values()].map(capped)
   if (offered.length > 0 || roots.length === 0 || arm === undefined) return offered
   const ahead = roots.flatMap(({ root, rows }) => rows.filter(worksOn(root, rows))).filter((r) => r.shape === SHAPE.DUE && r.role === SHAPE.DESCRIBED && typeof r.at === "number" && r.at > now).map((r) => Number(r.at))
   const cand: Cand = { pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
@@ -151,10 +156,12 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   for (const j of its) { const k = logicalMoveKey(options[j]!, j); byMove.set(k, [...(byMove.get(k) ?? []), j]) }
   const msScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.ms).filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0), min = obs.length > 0 ? Math.min(...obs) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const m = posts[j]?.ms; return typeof m === "number" && Number.isFinite(m) && m > min ? Math.max(floor, (min / m) ** p) : 1 } }
   const usdScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.usd).filter((u): u is number => typeof u === "number" && Number.isFinite(u) && u >= 0), min = obs.length > 0 ? Math.min(...obs.map((u) => 1 + u / 0.001)) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const u = posts[j]?.usd, c = typeof u === "number" && Number.isFinite(u) && u >= 0 ? 1 + u / 0.001 : 0; return c > min ? Math.max(floor, (min / c) ** p) : 1 } }
+  const isWaitOpt = (j: number): boolean => (options[j]?.cand?.kind ?? options[j]?.kind) === SHAPE.WAIT_FOR
+  const idleOf = (idxs: number[]): boolean[] | undefined => idxs.length > 1 && idxs.some(isWaitOpt) ? idxs.map(isWaitOpt) : undefined
   const groups = [...byMove.values()], sc = (idxs: number[], mf: number, mp: number, uf: number, up: number) => { const fm = msScale(idxs, mf, mp), fu = usdScale(idxs, uf, up), v = idxs.map((j) => (boosts?.[j] ?? 1) * fm(j) * fu(j)); return v.some((x) => x !== 1) ? v : undefined }
-  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5))]!
-  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0, 0.5))]!)
-  return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5, 0.25, 0.5))]!
+  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5), idleOf(its))]!
+  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0, 0.5), idleOf(g))]!)
+  return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5, 0.25, 0.5), idleOf(reps))]!
 }
 export const asEpisodes = (read: unknown): Episodes => Array.isArray(read) ? { shared: [], roots: read.length > 0 ? [{ root: read[0] as Row, rows: read as Row[] }] : [] } : (read as Episodes)
 const isObject = (a: unknown): a is Record<string, unknown> => !!a && typeof a === "object" && !Array.isArray(a)
@@ -187,17 +194,8 @@ export const UNREAD: Record<string, string[]> = { [SHAPE.SELECTION]: ["cands", "
 type Clock = { rows?: number; ms?: number; ends?: number; maxHopsNoProgress?: number }
 const bySeq = (a: Row, b: Row): number => a.seq - b.seq
 const NON_PROGRESS = new Set<string>([...BOOKKEEPING, SHAPE.REQUEST, SHAPE.OUTCOME, SHAPE.DUE])
-const EXPLORATORY_CALLS = new Set([
-  "code_read", "code_read_lines", "code_grep", "code_search", "code_files",
-  "code_find_function", "code_find_import", "fs_read", "git_status",
-  "record_read", "record_summary", "posterior", "target_inspect", "target_probe",
-  "shapeDescriptions", "shapeProducers", "vesselRegistry", "vesselList", "conceptSearch",
-])
-const EXPLORATORY_SHAPES = new Set([
-  "codeReadResult", "codeGrepResult", "codeSearchResult", "codeFilesResult",
-  "codeFindFunctionResult", "codeFindImportResult", "fileContent", "gitStatus",
-  "recordReadResult", "recordSummary", "posteriorResult", "targetDescriptor", "probeObservation",
-])
+const isExpCall = (t: string): boolean => { const m = declaredInputs()?.[t] as Record<string, unknown> | undefined; return m?.["x-pure-read"] === true || m?.["x-introspection"] === true || /^(?:code_|record_|fs_read$|git_status$|posterior$|shape|vessel|conceptSearch$|target_(?:inspect|probe)$)/.test(t) }
+const isExpShape = (s: string): boolean => /^(?:code\w+Result|fileContent|gitStatus|record(?:ReadResult|Summary)|posteriorResult|targetDescriptor|probeObservation)$/.test(s)
 const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: number } => {
   const seenShapes = new Set<string>([String(root.shape)]), seenCommits = new Set<string>()
   const startedPtByCall = new Map<string, string>(), startedPtBySel = new Map<string, string>()
@@ -222,7 +220,7 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
     if (newTree) seenCommits.add(ck)
     const callTool = (typeof r.call_id === "string" ? startedPtByCall.get(r.call_id) : undefined)
       ?? (typeof r.selection_ref === "string" ? startedPtBySel.get(r.selection_ref) : undefined)
-    const isExploratory = !exo && !newTree && (EXPLORATORY_SHAPES.has(sh) || (callTool !== undefined && EXPLORATORY_CALLS.has(callTool)))
+    const isExploratory = !exo && !newTree && (isExpShape(sh) || (callTool !== undefined && isExpCall(callTool)))
     let firstShape = !seenShapes.has(sh)
     seenShapes.add(sh)
     if (isExploratory && firstShape) {
@@ -257,6 +255,9 @@ const isAwaitingAnswerOutcome = (rows: Row[], root: Row): boolean => {
   return false
 }
 
+const wakeAfter = (afterSeq: number, root: Row, shared: Row[], rows: Row[]): Row | undefined =>
+  [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > afterSeq && installsRepoOrWalk([x], root.repo)), ...rows.filter((x) => x.seq > afterSeq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && x.shape !== "exposure" && x.shape !== "horizonObservation")].sort(bySeq).at(-1)
+
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: string[] = []): { base: Row; said: Row[]; ends?: number; from?: Row } => {
   const rows = all.filter(worksOn(root, all)), answers = new Set<string>(); let stalled = false, row = root
   if (unmatchedUnservedOf(shared, root, all, openCaps) !== undefined) return { base: row, said: [] }
@@ -271,8 +272,7 @@ const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: strin
     if (r.role === SHAPE.WALK && r.selection_ref === undefined && typeof r.request_ref === "string" && answers.has(`req:${r.request_ref}`)) continue
     if (r.seq > row.seq) row = r; stalled = false
   }
-const end = rows.filter((r) => ended(r)).sort(bySeq).at(-1)
-const wake = end === undefined ? undefined : [...[...shared, ...rows].filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > end.seq && installsRepoOrWalk([x], root.repo)), ...rows.filter((x) => x.seq > end.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && x.shape !== "exposure" && x.shape !== "horizonObservation")].sort(bySeq).at(-1)
+  const end = rows.filter((r) => ended(r)).sort(bySeq).at(-1), wake = end === undefined ? undefined : wakeAfter(end.seq, root, [...shared, ...rows], rows)
   if (end !== undefined && wake === undefined) return { base: row, said: [] }
   const base = wake ?? row, list = rows.filter((r) => said(r) && r.seq > base.seq).sort(bySeq), from = list.length === 0 ? base : c.ends !== undefined ? list.at(-1) : undefined
   return { base, said: list, ...(c.ends !== undefined ? { ends: c.ends } : {}), ...(from !== undefined ? { from } : {}) }
@@ -290,8 +290,7 @@ export const stalls = (shared: Row[], roots: Array<{ root: Row; rows: Row[] }>, 
     const mine = rows.filter(worksOn(root, rows)).sort(bySeq)
     if (c.maxHopsNoProgress !== undefined) {
       const lastNoProgEnd = mine.filter((r) => ended(r) && r.reason === "no_progress").at(-1)
-      const wakeRow = lastNoProgEnd === undefined ? undefined
-        : [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > lastNoProgEnd.seq && installsRepoOrWalk([x], root.repo)), ...mine.filter((x) => x.seq > lastNoProgEnd.seq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && x.shape !== "exposure" && x.shape !== "horizonObservation")].sort(bySeq).at(-1)
+      const wakeRow = lastNoProgEnd === undefined ? undefined : wakeAfter(lastNoProgEnd.seq, root, shared, mine)
       if (lastNoProgEnd !== undefined && wakeRow === undefined) continue
       if (!mine.some((r) => ended(r) && r.reason !== "no_progress" && r.seq > (wakeRow?.seq ?? -1))) {
         const activeMine = wakeRow === undefined ? mine : mine.filter((r) => r.seq >= wakeRow.seq), baseRoot = wakeRow ?? root

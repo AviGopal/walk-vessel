@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number>; ms?: number; usd?: number; ig?: number }
 
-const USD_UNIT = 0.001
+const USD_UNIT = 0.001, WAIT_RESERVATION = 0.10, WAIT_IG = 0.02
 const costUnitsOf = (u: number | undefined): number => typeof u === "number" && Number.isFinite(u) && u >= 0 ? 1 + u / USD_UNIT : 1
 
 const digamma = (x: number): number => {
@@ -26,7 +26,7 @@ export const pick = (seed: number, n: number): number => {
   return Math.floor((((t ^ (t >>> 16)) >>> 0) / 4294967296) * n)
 }
 
-export const draw = (seed: number, posts: Post[], scales?: number[]): number => {
+export const draw = (seed: number, posts: Post[], scales?: number[], idleMask?: boolean[]): number => {
   if (posts.length <= 1) return 0
   let s = seed | 0
   const u = (): number => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -44,11 +44,11 @@ export const draw = (seed: number, posts: Post[], scales?: number[]): number => 
   const beta = (a: number, b: number): number => { const x = gamma(a); return x / (x + gamma(b)) }
   const n = posts.length, M = 16
   const mults = posts.map((_, i) => { const sc = scales?.[i]; return sc !== undefined && Number.isFinite(sc) && sc > 0 ? sc : 1 })
-  const hasUnlockIg = posts.some((p) => typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0)
-  if (!hasUnlockIg) {
+  const hasCostOrIg = posts.some((p) => (typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0) || (typeof p.usd === "number" && Number.isFinite(p.usd) && p.usd > 0))
+  if (!hasCostOrIg) {
     let best = 0, bestVal = -Infinity
     for (let i = 0; i < n; i++) {
-      const v = beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      const v = idleMask?.[i] ? WAIT_RESERVATION : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
       if (v > bestVal) { bestVal = v; best = i }
     }
     return best
@@ -58,7 +58,7 @@ export const draw = (seed: number, posts: Post[], scales?: number[]): number => 
   for (let m = 0; m < M; m++) {
     let mMax = -Infinity
     for (let i = 0; i < n; i++) {
-      const v = beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      const v = idleMask?.[i] ? WAIT_RESERVATION : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
       sums[i] += v
       if (v > mMax) mMax = v
     }
@@ -69,8 +69,8 @@ export const draw = (seed: number, posts: Post[], scales?: number[]): number => 
   for (let i = 0; i < n; i++) {
     const p = posts[i]!, delta = Math.max(0, muStar - sums[i]! / M)
     const extraIg = typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0 ? p.ig : 0
-    const ig = betaIg(p.alpha, p.beta) + extraIg
-    const ratio = (delta * delta * costUnitsOf(p.usd)) / Math.max(1e-12, ig)
+    const ig = idleMask?.[i] ? WAIT_IG : betaIg(p.alpha, p.beta) + extraIg
+    const ratio = (delta * delta * (idleMask?.[i] ? 1 : costUnitsOf(p.usd))) / Math.max(1e-12, ig)
     if (ratio < bestRatio - 1e-12 || (Math.abs(ratio - bestRatio) <= 1e-12 && ig > bestIg)) {
       bestRatio = ratio; bestIg = ig; best = i
     }
