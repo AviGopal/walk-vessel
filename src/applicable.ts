@@ -128,7 +128,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     const er = typeof r.every_rows === "number" && r.every_rows >= 1 ? r.every_rows : undefined, em = typeof r.every_ms === "number" && r.every_ms >= 1 ? r.every_ms : undefined
     if (er === undefined && em === undefined) return false
     const last = [...prev, r].sort(bySeq).at(-1)!, lastT = Date.parse(String(last.t ?? "")), dueAt = em !== undefined && Number.isFinite(lastT) ? lastT + em : undefined
-    if (dueAt !== undefined && Number.isFinite(now)) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, Math.max(now, dueAt))
+    if (dueAt !== undefined && Number.isFinite(now) && dueAt > now) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, dueAt)
     return Boolean((er !== undefined && headNow !== undefined && headNow - last.seq >= er) || (dueAt !== undefined && Number.isFinite(now) && now >= dueAt))
   }
   const producedDue = (target: string): boolean => rhythmDueOf(paced.get(target), pool.filter((x) => (x.shape === SHAPE.SELECTION && String(x.a).startsWith(`${SHAPE.PRODUCE}/${target}/`)) || x.shape === target))
