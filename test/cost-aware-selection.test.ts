@@ -193,10 +193,27 @@ describe("walk-vessel empirical usd cost-aware selection & removal of detector z
       const waitOpt = optsAtNow.find((o) => o.cand.kind === "wait-for")!
       expect(waitOpt.cand.pointer.until).toBe(now)
 
-      const selWait = { shape: "selection", id: "sel-w1", seq: 4, role: "walk", root: "wc-noise", a: "wait-for" }
-      const hopWait = { shape: "hop", id: "hop-w1", seq: 5, role: "walk", phase: "ended", kind: "wait-for", selection_ref: "sel-w1", pointer_type: "record_wait" }
+      const selWait = { shape: "selection", id: "sel-w1", seq: 4, role: "walk", root: "wc-noise", a: "wait-for", t: new Date(now).toISOString() }
+      const hopWait = { shape: "hop", id: "hop-w1", seq: 5, role: "walk", phase: "ended", kind: "wait-for", selection_ref: "sel-w1", pointer_type: "record_wait", t: new Date(now + 2).toISOString() }
       const parked = await applicable([ch, sReq, wc, selWait, hopWait], [], now + 100, { root: "wc-noise", shared: new Set(["ch1", "s-req"]) })
       expect(parked).toEqual([])
+
+      // Multi-tick downstream loop invariant: parked detector tick NEVER triggers stallClock/tickStalls/stallDue (+100 rows, +20m),
+      // while a detector root awaiting its own due deadline DOES still wake to evaluate outcome at due.at
+      const { stalls, stallDue } = await import("../src/loop")
+      const stallRule = { shape: "stall_rule", id: "sr-1", seq: 1, role: "owner", after_rows: 10, ends_after: 2 }
+      const stallRhy = { shape: "rhythm", id: "rh-st", seq: 2, role: "owner", target: "stall", every_ms: 60_000, max_hops_without_progress: 24 }
+      const sharedRows = [ch, sReq, stallRule, stallRhy] as any[]
+      const epRows = [wc, selWait, hopWait] as any[]
+      expect(stallDue(sharedRows, [{ root: wc as any, rows: epRows }], now + 20 * 60_000)).toBeUndefined()
+      expect(stalls(sharedRows, [{ root: wc as any, rows: epRows }], [], 200, now + 20 * 60_000)).toEqual([])
+
+      const sOut = { shape: "shape_schema", id: "s-out", seq: 2, role: "owner", target: "outcome", inputs: ["world_changed"], context: ["due"] }
+      const dueRow = { shape: "due", id: "due-1", seq: 6, role: "described", root: "wc-noise", at: now + 5_000, input_refs: ["wc-noise"] }
+      const noteDue: Record<string, unknown> = { root: "wc-noise", dues: [now + 5_000], shared: new Set(["ch1", "s-req", "s-out"]) }
+      const dueCands = await applicable([ch, sReq, sOut, wc, selWait, hopWait, dueRow], [], now + 6_000, noteDue as any)
+      expect(dueCands.some((c) => c.id === "produce/outcome/ch1")).toBe(true)
+      expect(noteDue.overdue).toBe(true)
     })
   })
 })

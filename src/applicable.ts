@@ -192,7 +192,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const hasNewOnDetAfter = (afterSeq: number): boolean => pool.some((x) => x.seq > afterSeq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || spoke(x) || isStallSignal(x)))
   const isDetNonGap = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
   const lastDetWaitDoneSeq = isDetNonGap ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "") === SHAPE.WAIT_FOR && endedWait.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1) : -1
-  if (lastDetWaitDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetWaitDoneSeq && !idleNow && !hasNewOnDetAfter(lastDetWaitDoneSeq)) return []
+  if (lastDetWaitDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetWaitDoneSeq && !idleNow && (note.dues?.length ?? 0) === 0 && !hasNewOnDetAfter(lastDetWaitDoneSeq)) return []
   const lastDetRunDoneSeq = isDetNonGap ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "").startsWith(`${SHAPE.RUN}/`) && ended.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1) : -1
   const detRunSettled = lastDetRunDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetRunDoneSeq && !hasNewOnDetAfter(lastDetRunDoneSeq)
   const activeTplsAll = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in))

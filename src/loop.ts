@@ -259,13 +259,27 @@ const isAwaitingAnswerOutcome = (rows: Row[], root: Row): boolean => {
   return false
 }
 
+const isDetPassiveSettled = (rows: Row[], root: Row): boolean => {
+  if (root.role !== SHAPE.DETECTOR || root.shape === "gap") return false
+  if (rows.some((r) => r.shape === SHAPE.DUE && r.role === SHAPE.DESCRIBED && typeof r.at === "number")) return false
+  const failedSel = new Set(rows.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind !== "skip" && r.kind !== "too_big" && typeof r.selection_ref === "string").map((r) => String(r.selection_ref)))
+  const endedSel = new Set(rows.filter((r) => r.shape === SHAPE.HOP && r.phase === "ended" && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN || r.kind === SHAPE.WAIT_FOR) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
+  const lastZeroSeq = rows.filter((r) => r.shape === SHAPE.OUTCOME && Number(r.r) === 0).reduce((m, r) => Math.max(m, r.seq), -1)
+  const lastDoneSeq = Math.max(
+    rows.filter((r) => r.shape === SHAPE.SELECTION && (String(r.a ?? "") === SHAPE.WAIT_FOR || String(r.a ?? "").startsWith(`${SHAPE.RUN}/`)) && endedSel.has(r.id)).reduce((m, r) => Math.max(m, r.seq), -1),
+    rows.filter((r) => r.shape === SHAPE.REQUEST && (r.pointer as { type?: unknown } | undefined)?.type === undefined && typeof r.none === "string" && r.none.trim() !== "").reduce((m, r) => Math.max(m, r.seq), -1),
+  )
+  if (lastDoneSeq < 0 || lastZeroSeq >= lastDoneSeq) return false
+  return !rows.some((x) => x.seq > lastDoneSeq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.shape !== "exposure" && x.shape !== "horizonObservation") || said(x)))
+}
+
 const wakeAfter = (afterSeq: number, root: Row, shared: Row[], rows: Row[]): Row | undefined =>
   [...shared.filter((x) => x.shape === SHAPE.INFRA_WINDOW && x.role === SHAPE.OWNER && x.seq > afterSeq && installsRepoOrWalk([x], root.repo)), ...rows.filter((x) => x.seq > afterSeq && x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.role !== SHAPE.DETECTOR && x.shape !== "exposure" && x.shape !== "horizonObservation")].sort(bySeq).at(-1)
 
 const stallOf = (shared: Row[], root: Row, all: Row[], c: Clock, openCaps: string[] = []): { base: Row; said: Row[]; ends?: number; from?: Row } => {
   const rows = all.filter(worksOn(root, all)), answers = new Set<string>(); let stalled = false, row = root
   if (unmatchedUnservedOf(shared, root, all, openCaps) !== undefined) return { base: row, said: [] }
-  if (isAwaitingAnswerOutcome(rows, root)) return { base: row, said: [] }
+  if (isAwaitingAnswerOutcome(rows, root) || isDetPassiveSettled(rows, root)) return { base: row, said: [] }
   const lastOutage = rows.filter((r) => r.shape === SHAPE.FAILURE && (r.blames === "callee" || r.unserved === "llm_completion" || r.status === 0 || (typeof r.status === "number" && r.status >= 500))).sort(bySeq).at(-1)
   if (lastOutage !== undefined && !rows.some((x) => x.seq > lastOutage.seq && !BOOKKEEPING.has(x.shape))) return { base: row, said: [] }
   for (const r of [...rows].sort(bySeq)) {
