@@ -157,33 +157,9 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const descProjTargets = new Set(activeDescSchemas.map((s) => String(s.target)))
   const isStallSignal = (x: Row): boolean => x.shape === SHAPE.FAILURE && x.kind === SHAPE.STALL && x.selection_ref === undefined && x.seq > lastEndStallSeq
   const failedSel = new Set(pool.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind !== "skip" && r.kind !== "too_big" && typeof r.selection_ref === "string").map((r) => String(r.selection_ref)))
-  const isDetectorEventRoot = rootRow !== undefined && rootRow.role === SHAPE.DETECTOR && rootRow.shape === "world_changed"
-  const isDetectorSinkShape = (sh: unknown): boolean => sh === "conceptStored" || sh === "uiViewState"
-  const isMutatingPointerType = (pt: unknown): boolean => typeof pt === "string" && vocab !== null && vocab !== undefined && typeof vocab[pt] === "object" && vocab[pt] !== null && (vocab[pt] as Record<string, unknown>)["x-mutates"] === true
-  const latestDetectorSinkSeq = !isDetectorEventRoot ? -1 : Math.max(
-    -1,
-    ...pool
-      .filter((r) => {
-        if (!onThisRoot(r) || failedSel.has(String(r.selection_ref ?? ""))) return false
-        if (isDetectorSinkShape(r.shape) && r.role === SHAPE.WALK) return true
-        if (r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)) {
-          const outSh = (r.output as { shape?: unknown } | undefined)?.shape
-          if (isDetectorSinkShape(outSh) || isMutatingPointerType(r.pointer_type)) return true
-        }
-        return false
-      })
-      .map((r) => r.seq),
-  )
-  const isDetectorSinkDone = latestDetectorSinkSeq >= 0 && !pool.some((x) =>
-    x.seq > latestDetectorSinkSeq && onThisRoot(x) && (
-      isStallSignal(x)
-      || (x.shape === SHAPE.FAILURE && x.role === SHAPE.WALK && x.kind !== "skip")
-      || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x))
-    ),
-  )
   const latestUngradedAnswer = pool.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && onThisRoot(r)).sort(bySeq).at(-1)
   const awaitingAnswerOutcome = latestUngradedAnswer !== undefined && !pool.some((x) => x.seq > latestUngradedAnswer.seq && (informs(x) || spoke(x) || isStallSignal(x) || (isCallAnswer(x, "answer") && !descProjTargets.has(String(x.shape))) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x))))
-  const awaitingOutcome = awaitingAnswerOutcome || isDetectorSinkDone
+  const awaitingOutcome = awaitingAnswerOutcome
   const hasReadyRequest = ready.some((x) => String(x.target) === SHAPE.REQUEST)
   const requests = pool.filter((x) => x.shape === SHAPE.REQUEST).sort(bySeq), lastReq = requests[requests.length - 1]
   const hasNewAfterLastReq = lastReq !== undefined && pool.some((x) => x.seq > lastReq.seq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || informs(x) || isStallSignal(x) || (x.shape === "answer" && x.next_act !== undefined && onThisRoot(x))))
@@ -244,7 +220,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const produce = await Promise.all(ready.filter((s) => {
     if (s.role === SHAPE.DESCRIBED || isSelfVerdictSchema(s)) return false
     const target = String(s.target)
-    if (awaitingOutcome && !paced.has(target) && target !== SHAPE.OUTCOME && target !== SHAPE.DUE && (isDetectorSinkDone || target !== "answer")) return false
+    if (awaitingOutcome && !paced.has(target) && target !== "answer" && target !== SHAPE.OUTCOME && target !== SHAPE.DUE) return false
     if (target === "answer" && hasReadyRequest && !declined) return false
     if (target === SHAPE.REQUEST && (declined || interpolateCands.length > 0)) return false
     const unFails = pool.filter((f) => isUnservedFailure(f) && f.unserved !== "llm_completion" && !isCleared(String(f.unserved), f.seq, f.call))
@@ -368,7 +344,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
 
   const madeShapes = new Set([...Object.values(answers), ...schemas.map((s) => String(s.target)), ...Object.values(declaredConsumes() ?? {}).flat().map((e) => e.shape)].filter((x) => x !== SHAPE.REQUEST))
   const ownPool = pool.filter((r) => note.shared?.has(r.id) !== true).sort(bySeq), frontierRow = ownPool.filter((r) => madeShapes.has(String(r.shape))).at(-1), askedIds = new Set(call.flat().map((c) => c.id))
-  const chained = frontierRow === undefined || isDetectorSinkDone ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
+  const chained = frontierRow === undefined ? [] : await Promise.all(Object.entries(declaredConsumes() ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(async ([type, list]): Promise<Cand[]> => {
     if (type === "gap_recheck" && rootRow?.shape !== "gap") return []
     const id = `${SHAPE.CALL}/${type}`, binders = list.filter((x) => Object.keys(x.binds).length > 0), gates = list.filter((x) => Object.keys(x.binds).length === 0)
     if (askedIds.has(id) || [...askedIds].some((x) => x.startsWith(`${id}@`)) || binders.length === 0 || !list.some((x) => x.shape === String(frontierRow.shape))) return []
@@ -619,10 +595,5 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const dues = note.dues ?? [], ahead = dues.filter((at) => at > now), chainedFlat = chained.flat()
   if (dues.some((at) => at <= now) && ahead.length === 0 && produceFlat.some((c) => c.pointer.type === SHAPE.OUTCOME)) note.overdue = true
   const waitFor: Cand[] = idleNow || ahead.length > 0 ? [{ ...base, id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR, pointer: { shapes: [], ...(ahead.length > 0 ? { until: Math.min(...ahead) } : {}) } }] : []
-  const lastWalkFailSeq = Math.max(-1, ...pool.filter((f) => f.shape === SHAPE.FAILURE && f.role === SHAPE.WALK && f.kind !== "skip" && onThisRoot(f)).map((f) => f.seq))
-  const lastCleanEndSeq = Math.max(-1, ...pool.filter((h) => h.shape === SHAPE.HOP && h.phase === ENDED && (h.kind === SHAPE.CALL || h.kind === SHAPE.RUN) && !failedSel.has(String(h.selection_ref)) && onThisRoot(h)).map((h) => h.seq))
-  const hasUnrecoveredFailure = lastWalkFailSeq >= 0 && lastWalkFailSeq > lastCleanEndSeq
-  const detReadyZeroLlm = isDetectorEventRoot && !hasUnrecoveredFailure && (chainedFlat.length > 0 || run.some((c) => !c.rhythm))
-  const finalProduce = detReadyZeroLlm ? produceFlat.filter((c) => c.rhythm === true) : produceFlat
-  return [...finalProduce, ...(chainedFlat.length > 0 && frontierRow ? call.flat().filter((c) => (byId.get(String(c.from))?.seq ?? Infinity) > frontierRow.seq) : call.flat()), ...chainedFlat, ...run, ...leafRhythms.flat(), ...waitFor]
+  return [...produceFlat, ...(chainedFlat.length > 0 && frontierRow ? call.flat().filter((c) => (byId.get(String(c.from))?.seq ?? Infinity) > frontierRow.seq) : call.flat()), ...chainedFlat, ...run, ...leafRhythms.flat(), ...waitFor]
 })

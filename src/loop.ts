@@ -150,10 +150,11 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   const its = options.flatMap((o, j) => (o.root === root ? [j] : [])), byMove = new Map<string, number[]>()
   for (const j of its) { const k = logicalMoveKey(options[j]!, j); byMove.set(k, [...(byMove.get(k) ?? []), j]) }
   const msScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.ms).filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0), min = obs.length > 0 ? Math.min(...obs) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const m = posts[j]?.ms; return typeof m === "number" && Number.isFinite(m) && m > min ? Math.max(floor, (min / m) ** p) : 1 } }
-  const groups = [...byMove.values()], sc = (idxs: number[], floor: number, p: number) => { const f = msScale(idxs, floor, p), v = idxs.map((j) => (boosts?.[j] ?? 1) * f(j)); return v.some((x) => x !== 1) ? v : undefined }
-  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5))]!
-  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1))]!)
-  return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5))]!
+  const usdScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.usd).filter((u): u is number => typeof u === "number" && Number.isFinite(u) && u >= 0), min = obs.length > 0 ? Math.min(...obs.map((u) => 1 + u / 0.001)) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const u = posts[j]?.usd, c = typeof u === "number" && Number.isFinite(u) && u >= 0 ? 1 + u / 0.001 : 0; return c > min ? Math.max(floor, (min / c) ** p) : 1 } }
+  const groups = [...byMove.values()], sc = (idxs: number[], mf: number, mp: number, uf: number, up: number) => { const fm = msScale(idxs, mf, mp), fu = usdScale(idxs, uf, up), v = idxs.map((j) => (boosts?.[j] ?? 1) * fm(j) * fu(j)); return v.some((x) => x !== 1) ? v : undefined }
+  if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5))]!
+  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0, 0.5))]!)
+  return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5, 0.25, 0.5))]!
 }
 export const asEpisodes = (read: unknown): Episodes => Array.isArray(read) ? { shared: [], roots: read.length > 0 ? [{ root: read[0] as Row, rows: read as Row[] }] : [] } : (read as Episodes)
 const isObject = (a: unknown): a is Record<string, unknown> => !!a && typeof a === "object" && !Array.isArray(a)
@@ -177,7 +178,7 @@ export const selectionRow = (arm: string, options: Option[], post: { at_seq: num
   const { cand: a, context, root } = options[i]
   return {
     shape: SHAPE.SELECTION, arm, cands: options.map((o) => ({ id: o.cand.id, kind: o.cand.kind, root: o.root, ctx: o.context.join(",") })),
-    posts: post.posts.map((p) => ({ alpha: p.alpha, beta: p.beta, ...(typeof p.from === "string" ? { from: p.from } : {}), ...(typeof p.ms === "number" ? { ms: p.ms } : {}), ...(typeof p.ig === "number" && Number.isFinite(p.ig) ? { ig: p.ig } : {}) })),
+    posts: post.posts.map((p) => ({ alpha: p.alpha, beta: p.beta, ...(typeof p.from === "string" ? { from: p.from } : {}), ...(typeof p.ms === "number" ? { ms: p.ms } : {}), ...(typeof p.usd === "number" && Number.isFinite(p.usd) ? { usd: p.usd } : {}), ...(typeof p.ig === "number" && Number.isFinite(p.ig) ? { ig: p.ig } : {}) })),
     posts_seq: post.at_seq, seed, a: a.id, ...(a.from ? { from: a.from } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.vessel_id ? { vessel_id: a.vessel_id } : {}), cell: options[i].cell, context, cell_scheme: "reads", root,
     ...(options[i].rootCell ? { root_cell: options[i].rootCell } : {}), ...(leasedRoot && root === leasedRoot ? { leased_root: leasedRoot } : {}), pool_refs: [root], ...(a.consumed_refs && a.consumed_refs.length > 0 ? { input_refs: [...new Set([root, ...a.consumed_refs])] } : {}), timing,
   }
@@ -252,28 +253,6 @@ const isAwaitingAnswerOutcome = (rows: Row[], root: Row): boolean => {
   const latestAns = rows.filter((r) => r.shape === "answer" && !graded.has(r.id) && r.next_act === undefined && (r.root === undefined || String(r.root) === root.id)).sort(bySeq).at(-1)
   if (latestAns !== undefined) {
     return !rows.some((x) => x.seq > latestAns.seq && ((x.shape === SHAPE.HOP && x.phase === "ended" && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN)) || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && (x.root === undefined || String(x.root) === root.id))))
-  }
-  if (root.role === SHAPE.DETECTOR && root.shape === "world_changed") {
-    const vocab = declaredInputs()
-    const failedSels = new Set(rows.filter((r) => r.shape === SHAPE.FAILURE && r.role === SHAPE.WALK && r.kind !== "skip" && typeof r.selection_ref === "string").map((r) => String(r.selection_ref)))
-    const latestSink = rows.filter((r) => {
-      if (failedSels.has(String(r.selection_ref ?? ""))) return false
-      if (r.root !== undefined && String(r.root) !== root.id) return false
-      if ((r.shape === "conceptStored" || r.shape === "uiViewState") && r.role === SHAPE.WALK) return true
-      if (r.shape === SHAPE.HOP && r.phase === "ended" && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)) {
-        const outSh = (r.output as { shape?: unknown } | undefined)?.shape
-        const pt = typeof r.pointer_type === "string" ? r.pointer_type : ""
-        const mut = vocab !== null && vocab !== undefined && typeof vocab[pt] === "object" && vocab[pt] !== null && (vocab[pt] as Record<string, unknown>)["x-mutates"] === true
-        return outSh === "conceptStored" || outSh === "uiViewState" || mut
-      }
-      return false
-    }).sort(bySeq).at(-1)
-    if (latestSink !== undefined) {
-      return !rows.some((x) => x.seq > latestSink.seq && (x.root === undefined || String(x.root) === root.id) && (
-        (x.shape === SHAPE.FAILURE && x.role === SHAPE.WALK && x.kind !== "skip")
-        || (x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && x.shape !== "exposure" && x.shape !== "horizonObservation")
-      ))
-    }
   }
   return false
 }

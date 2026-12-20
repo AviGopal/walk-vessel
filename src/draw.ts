@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number>; ms?: number; ig?: number }
+export type Post = { alpha: number; beta: number; from?: string; psi?: Record<string, number>; ms?: number; usd?: number; ig?: number }
+
+const USD_UNIT = 0.001
+const costUnitsOf = (u: number | undefined): number => typeof u === "number" && Number.isFinite(u) && u >= 0 ? 1 + u / USD_UNIT : 1
 
 const digamma = (x: number): number => {
   let v = x, r = 0
@@ -67,7 +70,7 @@ export const draw = (seed: number, posts: Post[], scales?: number[]): number => 
     const p = posts[i]!, delta = Math.max(0, muStar - sums[i]! / M)
     const extraIg = typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0 ? p.ig : 0
     const ig = betaIg(p.alpha, p.beta) + extraIg
-    const ratio = (delta * delta) / Math.max(1e-12, ig)
+    const ratio = (delta * delta * costUnitsOf(p.usd)) / Math.max(1e-12, ig)
     if (ratio < bestRatio - 1e-12 || (Math.abs(ratio - bestRatio) <= 1e-12 && ig > bestIg)) {
       bestRatio = ratio; bestIg = ig; best = i
     }
