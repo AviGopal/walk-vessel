@@ -26,7 +26,7 @@ export const pick = (seed: number, n: number): number => {
   return Math.floor((((t ^ (t >>> 16)) >>> 0) / 4294967296) * n)
 }
 
-export const draw = (seed: number, posts: Post[], scales?: number[], idleMask?: boolean[]): number => {
+export const draw = (seed: number, posts: Post[], scales?: number[], idleRes?: Array<number | undefined>): number => {
   if (posts.length <= 1) return 0
   let s = seed | 0
   const u = (): number => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -48,7 +48,7 @@ export const draw = (seed: number, posts: Post[], scales?: number[], idleMask?: 
   if (!hasCostOrIg) {
     let best = 0, bestVal = -Infinity
     for (let i = 0; i < n; i++) {
-      const v = idleMask?.[i] ? WAIT_RESERVATION : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      const r = idleRes?.[i], v = r !== undefined ? r : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
       if (v > bestVal) { bestVal = v; best = i }
     }
     return best
@@ -58,7 +58,7 @@ export const draw = (seed: number, posts: Post[], scales?: number[], idleMask?: 
   for (let m = 0; m < M; m++) {
     let mMax = -Infinity
     for (let i = 0; i < n; i++) {
-      const v = idleMask?.[i] ? WAIT_RESERVATION : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
+      const r = idleRes?.[i], v = r !== undefined ? r : beta(posts[i]!.alpha, posts[i]!.beta) * mults[i]!
       sums[i] += v
       if (v > mMax) mMax = v
     }
@@ -67,10 +67,10 @@ export const draw = (seed: number, posts: Post[], scales?: number[], idleMask?: 
   const muStar = maxSum / M
   let best = 0, bestRatio = Infinity, bestIg = -Infinity
   for (let i = 0; i < n; i++) {
-    const p = posts[i]!, delta = Math.max(0, muStar - sums[i]! / M)
+    const p = posts[i]!, r = idleRes?.[i], delta = Math.max(0, muStar - sums[i]! / M)
     const extraIg = typeof p.ig === "number" && Number.isFinite(p.ig) && p.ig > 0 ? p.ig : 0
-    const ig = idleMask?.[i] ? WAIT_IG : betaIg(p.alpha, p.beta) + extraIg
-    const ratio = (delta * delta * (idleMask?.[i] ? 1 : costUnitsOf(p.usd))) / Math.max(1e-12, ig)
+    const ig = r !== undefined ? (r > 0 ? WAIT_IG : 1e-12) : betaIg(p.alpha, p.beta) + extraIg
+    const ratio = r === 0 && delta > 0 ? Infinity : (delta * delta * (r !== undefined ? 1 : costUnitsOf(p.usd))) / Math.max(1e-12, ig)
     if (ratio < bestRatio - 1e-12 || (Math.abs(ratio - bestRatio) <= 1e-12 && ig > bestIg)) {
       bestRatio = ratio; bestIg = ig; best = i
     }

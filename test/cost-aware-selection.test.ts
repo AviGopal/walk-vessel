@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: MIT
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { draw } from "../src/draw"
-import { choose, selectionRow } from "../src/loop"
+
+let choose: typeof import("../src/loop").choose
+let selectionRow: typeof import("../src/loop").selectionRow
 
 describe("walk-vessel empirical usd cost-aware selection & removal of detector zero-LLM clamps", () => {
+  beforeAll(async () => {
+    process.env.WALK_VESSEL_ID ??= "walk-test"
+    process.env.WALK_PORT ??= "1"
+    process.env.DISCOVERY_URL ??= "http://discovery.test"
+    process.env.WALK_ENDPOINT ??= "http://walk.test"
+    process.env.METABOB_API_KEY ??= "test-node-key"
+    ;({ choose, selectionRow } = await import("../src/loop"))
+  })
   test("[MUST-FAIL] absence of usd preserves identical draw() and choose() behavior", () => {
     const posts = [{ alpha: 5, beta: 2 }, { alpha: 3, beta: 4 }]
     const opts = [
@@ -166,10 +176,16 @@ describe("walk-vessel empirical usd cost-aware selection & removal of detector z
       // Collapsed paid produce (Beta(1,6), $0.005) loses to $0 wait-for (>90% sleep)
       let collapsedSleep = 0
       for (let s = 1; s <= 40; s++) {
-        const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, usd: 0 } : { alpha: 1, beta: 6, usd: 0.005 })
+        const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, from: "none", usd: 0 } : { alpha: 1, beta: 6, from: "cell", usd: 0.005 })
         if (choose(s, opts, posts) === waitIdx) collapsedSleep++
       }
       expect(collapsedSleep).toBeGreaterThanOrEqual(36)
+
+      // Brand-new unseen detector target inheriting coarse asker:detector losses (from: "asker", alpha=1.1, beta=4.9, usd=0.02) MUST still explore instead of prematurely sleeping!
+      for (let s = 1; s <= 40; s++) {
+        const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, from: "none", usd: 0 } : { alpha: 1.1, beta: 4.9, from: "asker", usd: 0.02 })
+        expect(choose(s, opts, posts)).toBe(prodIdx)
+      }
     })
   })
 })

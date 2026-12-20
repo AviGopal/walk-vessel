@@ -157,7 +157,11 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   const msScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.ms).filter((m): m is number => typeof m === "number" && Number.isFinite(m) && m > 0), min = obs.length > 0 ? Math.min(...obs) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const m = posts[j]?.ms; return typeof m === "number" && Number.isFinite(m) && m > min ? Math.max(floor, (min / m) ** p) : 1 } }
   const usdScale = (idxs: number[], floor: number, p: number): ((j: number) => number) => { const obs = idxs.map((j) => posts[j]?.usd).filter((u): u is number => typeof u === "number" && Number.isFinite(u) && u >= 0), min = obs.length > 0 ? Math.min(...obs.map((u) => 1 + u / 0.001)) : 0; return idxs.length <= 1 || min <= 0 ? () => 1 : (j) => { const u = posts[j]?.usd, c = typeof u === "number" && Number.isFinite(u) && u >= 0 ? 1 + u / 0.001 : 0; return c > min ? Math.max(floor, (min / c) ** p) : 1 } }
   const isWaitOpt = (j: number): boolean => (options[j]?.cand?.kind ?? options[j]?.kind) === SHAPE.WAIT_FOR
-  const idleOf = (idxs: number[]): boolean[] | undefined => idxs.length > 1 && idxs.some(isWaitOpt) ? idxs.map(isWaitOpt) : undefined
+  const idleOf = (idxs: number[]): Array<number | undefined> | undefined => {
+    if (idxs.length <= 1 || !idxs.some(isWaitOpt)) return undefined
+    const res = idxs.some((j) => !isWaitOpt(j) && posts[j]?.from !== undefined && posts[j]?.from !== "cell") ? 0 : 0.10
+    return idxs.map((j) => isWaitOpt(j) ? res : undefined)
+  }
   const groups = [...byMove.values()], sc = (idxs: number[], mf: number, mp: number, uf: number, up: number) => { const fm = msScale(idxs, mf, mp), fu = usdScale(idxs, uf, up), v = idxs.map((j) => (boosts?.[j] ?? 1) * fm(j) * fu(j)); return v.some((x) => x !== 1) ? v : undefined }
   if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5), idleOf(its))]!
   const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0, 0.5), idleOf(g))]!)
