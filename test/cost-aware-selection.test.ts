@@ -186,6 +186,17 @@ describe("walk-vessel empirical usd cost-aware selection & removal of detector z
         const posts = opts.map((o) => o.cand.kind === "wait-for" ? { alpha: 1, beta: 1, from: "none", usd: 0 } : { alpha: 1.1, beta: 4.9, from: "asker", usd: 0.02 })
         expect(choose(s, opts, posts)).toBe(prodIdx)
       }
+
+      // Per-root detector wait-for stamps immediate until:now (never blocking global loop for 15m) and parks that passive tick once ended
+      const now = 1_700_000_050_000
+      const optsAtNow = await choices([ch as any, sReq as any], [{ root: wc as any, rows: [wc as any], awaits: true }], now)
+      const waitOpt = optsAtNow.find((o) => o.cand.kind === "wait-for")!
+      expect(waitOpt.cand.pointer.until).toBe(now)
+
+      const selWait = { shape: "selection", id: "sel-w1", seq: 4, role: "walk", root: "wc-noise", a: "wait-for" }
+      const hopWait = { shape: "hop", id: "hop-w1", seq: 5, role: "walk", phase: "ended", kind: "wait-for", selection_ref: "sel-w1", pointer_type: "record_wait" }
+      const parked = await applicable([ch, sReq, wc, selWait, hopWait], [], now + 100, { root: "wc-noise", shared: new Set(["ch1", "s-req"]) })
+      expect(parked).toEqual([])
     })
   })
 })

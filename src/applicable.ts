@@ -128,7 +128,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     const er = typeof r.every_rows === "number" && r.every_rows >= 1 ? r.every_rows : undefined, em = typeof r.every_ms === "number" && r.every_ms >= 1 ? r.every_ms : undefined
     if (er === undefined && em === undefined) return false
     const last = [...prev, r].sort(bySeq).at(-1)!, lastT = Date.parse(String(last.t ?? "")), dueAt = em !== undefined && Number.isFinite(lastT) ? lastT + em : undefined
-    if (dueAt !== undefined && Number.isFinite(now) && dueAt > now) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, dueAt)
+    if (dueAt !== undefined && Number.isFinite(now)) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, Math.max(now, dueAt))
     return Boolean((er !== undefined && headNow !== undefined && headNow - last.seq >= er) || (dueAt !== undefined && Number.isFinite(now) && now >= dueAt))
   }
   const producedDue = (target: string): boolean => rhythmDueOf(paced.get(target), pool.filter((x) => (x.shape === SHAPE.SELECTION && String(x.a).startsWith(`${SHAPE.PRODUCE}/${target}/`)) || x.shape === target))
@@ -186,8 +186,17 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     if (!isValidOpenInput(inShape)) continue
     descByInput.set(inShape, [...(descByInput.get(inShape) ?? []), s])
   }
+  const ended = new Set(pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
+  for (const f of pool.filter(spoke)) ended.add(String(f.selection_ref))
+  const endedWait = new Set(pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && r.kind === SHAPE.WAIT_FOR && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
+  const hasNewOnDetAfter = (afterSeq: number): boolean => pool.some((x) => x.seq > afterSeq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || spoke(x) || isStallSignal(x)))
+  const isDetNonGap = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
+  const lastDetWaitDoneSeq = isDetNonGap ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "") === SHAPE.WAIT_FOR && endedWait.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1) : -1
+  if (lastDetWaitDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetWaitDoneSeq && !idleNow && !hasNewOnDetAfter(lastDetWaitDoneSeq)) return []
+  const lastDetRunDoneSeq = isDetNonGap ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "").startsWith(`${SHAPE.RUN}/`) && ended.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1) : -1
+  const detRunSettled = lastDetRunDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetRunDoneSeq && !hasNewOnDetAfter(lastDetRunDoneSeq)
   const activeTplsAll = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in))
-  const interpolateCands = awaitingOutcome ? [] : (await Promise.all([...descByInput.entries()].sort(([a], [b]) => a.localeCompare(b)).map(async ([inShape, group]): Promise<Cand[]> => {
+  const interpolateCands = awaitingOutcome || detRunSettled ? [] : (await Promise.all([...descByInput.entries()].sort(([a], [b]) => a.localeCompare(b)).map(async ([inShape, group]): Promise<Cand[]> => {
     const inRows = pool.filter((r) => r.shape === inShape && onThisRoot(r) && (note.root === undefined || rootRow === undefined || inShape !== rootRow.shape || r.id === note.root || sameGap(r)))
     if (inRows.length === 0) return []
     const matchingGroup = group.filter((s) => {
@@ -225,13 +234,6 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     if (alreadyEnded || workStartedAfterIn || availChannels.length === 0 || !((await exists(SHAPE.INTERPOLATE)) || (await exists(targets[0]!)))) return []
     return availChannels.map((ch): Cand => ({ ...base, id: `${SHAPE.PRODUCE}/${SHAPE.INTERPOLATE}/${inShape}/${ch.id}`, kind: SHAPE.PRODUCE, pointer: { type: SHAPE.INTERPOLATE, shape: SHAPE.INTERPOLATE, variant: inShape, allowed_targets: targets, via_ref: ch.id }, reads: [inShape], targets }))
   }))).flat()
-
-  const ended = new Set(pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !failedSel.has(String(r.selection_ref))).map((r) => String(r.selection_ref)))
-  for (const f of pool.filter(spoke)) ended.add(String(f.selection_ref))
-  const lastDetRunDoneSeq = rootRow?.role === SHAPE.DETECTOR && rootRow?.shape !== "gap"
-    ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "").startsWith(`${SHAPE.RUN}/`) && ended.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1)
-    : -1
-  const detRunSettled = lastDetRunDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetRunDoneSeq && !pool.some((x) => x.seq > lastDetRunDoneSeq && ((x.role !== SHAPE.WALK && x.role !== SHAPE.DESCRIBED && !isPassiveObservation(x) && onThisRoot(x)) || spoke(x) || isStallSignal(x)))
   const produce = await Promise.all(ready.filter((s) => {
     if (s.role === SHAPE.DESCRIBED || isSelfVerdictSchema(s)) return false
     const target = String(s.target)

@@ -58,7 +58,7 @@ export const choices = (shared: Row[], roots: EpRoot[], now = Date.now(), answer
       const prev = waits.get(cand.id); if (!prev || Number(cand.pointer.until ?? Infinity) < Number(prev.cand.pointer.until ?? Infinity)) waits.set(cand.id, o)
     }
     if (!rootOverdue && root.role === SHAPE.DETECTOR && root.shape !== "gap" && out.length > beforeLen) {
-      const cand: Cand = { pointer: { shapes: [] }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
+      const cand: Cand = { pointer: { shapes: [], until: now }, calls: [], t: "", id: SHAPE.WAIT_FOR, kind: SHAPE.WAIT_FOR }
       out.push({ cand, pool, context: ["idle"], cell: `${cand.id}|idle`, skipped: [], root: root.id, rootCell })
     }
   }
