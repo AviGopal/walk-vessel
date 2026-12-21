@@ -18,6 +18,12 @@ const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? St
 const informs = (r: Row): boolean => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)
 const canon = (v: unknown): unknown => Array.isArray(v) ? v.map(canon) : typeof v === "object" && v !== null ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v
 export const callKey = (shape: string, args: unknown): string => JSON.stringify([shape, canon(args)])
+const RO_CMD_RE = /^(?:(?:grep|egrep|fgrep|rg|cat|head|tail|ls|find|wc|pwd|stat|echo|true)\b|git\s+(?:status|diff|log|show|rev-parse|branch)\b|bun\s+test\b)/
+export const isReadOnlyShell = (args: unknown): boolean => {
+  const cmd = typeof (args as { command?: unknown } | undefined)?.command === "string" ? String((args as { command: string }).command).trim() : ""
+  if (cmd === "" || /(?:^|[^=])>|[`]|(?:\b(?:tee|rm|mv|cp|mkdir|touch)\b)|(?:\b(?:sed|perl)\s+-i\b)|\$\(/.test(cmd)) return false
+  return cmd.split(/\s*(?:&&|\|\||;|\|)\s*/).filter(Boolean).every((seg) => RO_CMD_RE.test(seg.trim()))
+}
 const argsOf = (p: Record<string, unknown>): Record<string, unknown> => { const { writer: _w, role: _r, type: _t, ...a } = p; return a }
 
 export type Skipped = { id: string; unserved: string[]; of?: "request" | "produce"; unbound?: string[]; against_refs?: string[] }
@@ -284,7 +290,8 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     const m = schemaMeta(pt)
     return m !== undefined && (m["x-pure-read"] === true || (m["x-introspection"] === true && m["x-mutates"] !== true))
   }
-  const isStateChangingCall = (pt: string): boolean => pt !== "" && !isPureReadCall(pt)
+  const isReadCall = (pt: string, args?: unknown): boolean => isPureReadCall(pt) || isReadOnlyShell(args)
+  const isStateChangingCall = (pt: string, args?: unknown): boolean => pt !== "" && !isReadCall(pt, args)
   const epScopeRows = pool.filter((x) => onThisRoot(x) || (rootRow !== undefined && x.id === rootRow.id))
   const unmetDeclaredScope = (pt: string): string[] => {
     const reqAny = schemaMeta(pt)?.["x-requires-any"]
@@ -306,8 +313,10 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const lastStateChangeSeq = pool.reduce((m, r) => {
     if (learned(r)) return Math.max(m, r.seq)
     if (r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN) && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))) {
-      const pt = String(r.pointer_type ?? startedOf.get(String(r.call_id))?.pointer_type ?? "")
-      if (isStateChangingCall(pt)) return Math.max(m, r.seq)
+      const st = startedOf.get(String(r.call_id)), pt = String(r.pointer_type ?? st?.pointer_type ?? "")
+      const sel = byId.get(String(r.selection_ref)), req = sel?.from ? byId.get(String(sel.from)) : undefined, ptr = (req?.pointer ?? {}) as Record<string, unknown>
+      const rawArgs = Object.keys(ptr).length > 0 ? argsOf(ptr) : st?.args
+      if (isStateChangingCall(pt, rawArgs)) return Math.max(m, r.seq)
     }
     return m
   }, lastZeroOutcomeSeq)
@@ -316,14 +325,17 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     if (h.seq <= lastStateChangeSeq) continue
     const st = startedOf.get(String(h.call_id))
     const pt = String(h.pointer_type ?? st?.pointer_type ?? "")
-    if (!isPureReadCall(pt)) continue
     const sel = byId.get(String(h.selection_ref)), req = sel?.from ? byId.get(String(sel.from)) : undefined
     const ptr = (req?.pointer ?? {}) as Record<string, unknown>
     const rawArgs = Object.keys(ptr).length > 0 ? argsOf(ptr) : (st?.args as Record<string, unknown> | undefined)
-    if (rawArgs !== undefined) answeredReadByKey.set(callKey(pt, rawArgs), h.seq)
+    if (rawArgs !== undefined && isReadCall(pt, rawArgs)) answeredReadByKey.set(callKey(pt, rawArgs), h.seq)
   }
   const servedDetector = (u: string | undefined) => (x: Row): boolean => u !== undefined && x.role === SHAPE.DETECTOR && typeof x.served === "string" && x.served === u
-  const stateChanged = (x: Row): boolean => x.shape === SHAPE.HOP && x.phase === ENDED && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN) && isStateChangingCall(String(x.pointer_type ?? startedOf.get(String(x.call_id))?.pointer_type ?? ""))
+  const stateChanged = (x: Row): boolean => {
+    if (!(x.shape === SHAPE.HOP && x.phase === ENDED && (x.kind === SHAPE.CALL || x.kind === SHAPE.RUN))) return false
+    const st = startedOf.get(String(x.call_id)), pt = String(x.pointer_type ?? st?.pointer_type ?? "")
+    return isStateChangingCall(pt, st?.args)
+  }
   const newsSince = (seq: number, also: (x: Row) => boolean = () => false, writeOnly = false): boolean => pool.some((x) => x.seq > seq && ((writeOnly ? stateChanged(x) : informs(x)) || learned(x) || also(x)))
   const settled = (k: string, also?: (x: Row) => boolean, writeOnly = false) => refused.filter((x) => x.key === k && !newsSince(x.seq, (row) => (also !== undefined && also(row)) || servedDetector(x.unserved)(row), writeOnly)).at(-1)
   const expandCall = async (type: string, ptr: Record<string, unknown>, extra: Partial<Cand>): Promise<Cand[]> => {
@@ -357,8 +369,8 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const call = await Promise.all([...latestReq.entries()].map(async ([type, r]) => {
     const served = await exists(type), { writer: _w, role: _r, ...asked } = (r.pointer ?? {}) as Record<string, unknown>, takes = vocab === undefined ? undefined : callProblem(vocab, type, asked)
     const asKey = callKey(type, argsOf(asked)), lastRef = refused.filter((x) => x.key === asKey).at(-1)
-    const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey, undefined, isStateChangingCall(type))
-    const dupReadSeq = isPureReadCall(type) ? answeredReadByKey.get(asKey) : undefined
+    const prior = lastRef !== undefined && pool.some((x) => x.seq > lastRef.seq && x.seq < r.seq && servedDetector(lastRef.unserved)(x)) ? undefined : settled(asKey, undefined, isStateChangingCall(type, argsOf(asked)))
+    const dupReadSeq = isReadCall(type, argsOf(asked)) ? answeredReadByKey.get(asKey) : undefined
     const dupReason = prior === undefined && dupReadSeq !== undefined ? [`${type}: identical read already answered at seq ${dupReadSeq} with no intervening write; advance to the next step or emit {"none": "<why>"}`] : []
     const scopeGate = unmetDeclaredScope(type)
     const gate = [...scopeGate, ...unmet(type, r.pointer as Record<string, unknown> | undefined), ...(takes ? [takes] : []), ...dupReason, ...(prior ? [prior.kind === "too_big" ? `${type}: this same call answered too_big here (row ${prior.seq}) and nothing new has come since; read or change it in parts (a call answering a line range)` : prior.unserved ? `${type}: ${prior.unserved} was unserved here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call` : `${type}: this same call was refused here (row ${prior.seq}) and nothing new has come since; a different pointer is a different call`] : [])]

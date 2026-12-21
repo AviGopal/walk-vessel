@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type Seen, type Skipped, applicable, callKey, installsRepoOrWalk } from "./applicable"
+import { type Seen, type Skipped, applicable, callKey, installsRepoOrWalk, isReadOnlyShell } from "./applicable"
 import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, declaredInputs, execute, loopCall, recordSkipped, shapeAnswers, stopped, withCapabilityScope, writeRow } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { type Post, draw, pick } from "./draw"
@@ -236,8 +236,9 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
       ?? (r.shape === SHAPE.SELECTION ? startedArgsBySel.get(r.id) : undefined)
       ?? null
     const callSig = callA !== undefined ? callKey(callA, callArgs) : undefined
-    const isExploratory = !exo && !newTree && (isExpShape(sh) || (callTool !== undefined && isExpCall(callTool)))
-    const newCall = callSig !== undefined && callTool !== undefined && !isExpCall(callTool) && !seenCalls.has(callSig)
+    const roShell = isReadOnlyShell(callArgs)
+    const isExploratory = !exo && !newTree && (isExpShape(sh) || roShell || (callTool !== undefined && isExpCall(callTool)))
+    const newCall = callSig !== undefined && callTool !== undefined && !roShell && !isExpCall(callTool) && !seenCalls.has(callSig)
     if (newCall && callSig !== undefined) seenCalls.add(callSig)
     let firstShape = !seenShapes.has(sh)
     seenShapes.add(sh)

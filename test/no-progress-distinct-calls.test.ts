@@ -49,5 +49,38 @@ describe("walk-vessel distinct-call progress", () => {
     expect(fires([root, ...mkRows(["a", "a", "a", "a", "a", "a"])])).toBe(true)
     expect(fires([root, ...mkHopArgsRows(["cmd1", "cmd2", "cmd3", "cmd4", "cmd5", "cmd6"])])).toBe(false)
     expect(fires([root, ...mkHopArgsRows(["cmd1", "cmd1", "cmd1", "cmd1", "cmd1", "cmd1"])])).toBe(true)
+    // Read-only bounded_shell inspections rotating without any write DO trigger no_progress stall
+    expect(fires([root, ...mkHopArgsRows(["grep -rn a src/", "git show HEAD", "git status", "bun test", "git log -n 5", "cat src/index.ts"])])).toBe(true)
+  })
+
+  test("[MUST-FAIL] applicable blocks duplicate read-only bounded_shell commands until a state-changing write runs", async () => {
+    const { applicable } = await import("../src/applicable")
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async () => Response.json({ content: { vessels: [{ vesselId: "v" }] } })) as unknown as typeof fetch
+    try {
+      const root = { id: "g1", seq: 1, shape: "gap", role: "detector", gap_id: "op:1", status: "open" }
+      const req1 = { id: "rq1", seq: 2, shape: "request", role: "described", root: "g1", pointer: { type: "bounded_shell", command: "grep -rn EXEC_TIMEOUT_MS src/", cwd: "/w" } }
+      const sel1 = { id: "sl1", seq: 3, shape: "selection", role: "walk", root: "g1", from: "rq1", a: "call/bounded_shell" }
+      const hs1 = { id: "hs1", seq: 4, shape: "hop", phase: "started", kind: "call", role: "walk", selection_ref: "sl1", call_id: "c1", pointer_type: "bounded_shell", args: { command: "grep -rn EXEC_TIMEOUT_MS src/", cwd: "/w" } }
+      const he1 = { id: "he1", seq: 5, shape: "hop", phase: "ended", kind: "call", role: "walk", selection_ref: "sl1", call_id: "c1", pointer_type: "bounded_shell", output: { shape: "boundedShellResult", exit_code: 0 } }
+      const reqDup = { id: "rq2", seq: 6, shape: "request", role: "described", root: "g1", pointer: { type: "bounded_shell", command: "grep -rn EXEC_TIMEOUT_MS src/", cwd: "/w" } }
+
+      const sk1: any[] = []
+      const cands1 = await applicable([root, req1, sel1, hs1, he1, reqDup], sk1, Date.now(), { root: "g1" })
+      expect(cands1.filter((c) => c.kind === "call")).toHaveLength(0)
+      expect(sk1.some((s) => s.id === "rq2" && String(s.unserved?.[0]).includes("identical read already answered"))).toBe(true)
+
+      // After a state-changing call (fs_edit), re-running the read-only shell command (e.g. grep or bun test) is permitted again
+      const selEdit = { id: "sl2", seq: 7, shape: "selection", role: "walk", root: "g1", a: "call/fs_edit" }
+      const hsEdit = { id: "hs2", seq: 8, shape: "hop", phase: "started", kind: "call", role: "walk", selection_ref: "sl2", call_id: "c2", pointer_type: "fs_edit", args: { path: "/w/src/a.ts" } }
+      const heEdit = { id: "he2", seq: 9, shape: "hop", phase: "ended", kind: "call", role: "walk", selection_ref: "sl2", call_id: "c2", pointer_type: "fs_edit", output: { shape: "fileEdited", ok: true } }
+      const reqAfter = { id: "rq3", seq: 10, shape: "request", role: "described", root: "g1", pointer: { type: "bounded_shell", command: "grep -rn EXEC_TIMEOUT_MS src/", cwd: "/w" } }
+      const sk2: any[] = []
+      const cands2 = await applicable([root, req1, sel1, hs1, he1, selEdit, hsEdit, heEdit, reqAfter], sk2, Date.now(), { root: "g1" })
+      expect(cands2.filter((c) => c.kind === "call").map((c) => c.id)).toEqual(["call/bounded_shell"])
+      expect(sk2).toHaveLength(0)
+    } finally {
+      globalThis.fetch = origFetch
+    }
   })
 })
