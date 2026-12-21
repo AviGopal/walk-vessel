@@ -202,7 +202,7 @@ const isExpCall = (t: string): boolean => { const m = declaredInputs()?.[t] as R
 const isExpShape = (s: string): boolean => /^(?:code\w+Result|fileContent|gitStatus|record(?:ReadResult|Summary)|posteriorResult|targetDescriptor|probeObservation)$/.test(s)
 const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: number } => {
   const seenShapes = new Set<string>([String(root.shape)]), seenCommits = new Set<string>()
-  const startedPtByCall = new Map<string, string>(), startedPtBySel = new Map<string, string>()
+  const startedPtByCall = new Map<string, string>(), startedPtBySel = new Map<string, string>(), selAById = new Map<string, string>()
   for (const r of mine) {
     if (r.shape === SHAPE.HOP && r.phase === "started" && typeof r.call_id === "string" && typeof r.pointer_type === "string") {
       startedPtByCall.set(r.call_id, r.pointer_type)
@@ -210,8 +210,10 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
     } else if (r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && typeof r.a === "string" && r.a.startsWith("call/")) {
       const tool = r.a.slice(5).split("@")[0] ?? ""
       if (tool) startedPtBySel.set(r.id, tool)
+      selAById.set(r.id, r.a)
     }
   }
+  const seenCalls = new Set<string>()
   let lastRealSeq = root.seq, lastSeq = root.seq, seenExploratory = false
   for (const r of mine) {
     if (r.id === root.id) continue
@@ -224,7 +226,11 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
     if (newTree) seenCommits.add(ck)
     const callTool = (typeof r.call_id === "string" ? startedPtByCall.get(r.call_id) : undefined)
       ?? (typeof r.selection_ref === "string" ? startedPtBySel.get(r.selection_ref) : undefined)
+    const callA = r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && typeof r.a === "string" && r.a.startsWith("call/") ? r.a
+      : typeof r.selection_ref === "string" ? selAById.get(r.selection_ref) : undefined
     const isExploratory = !exo && !newTree && (isExpShape(sh) || (callTool !== undefined && isExpCall(callTool)))
+    const newCall = callA !== undefined && callTool !== undefined && !isExpCall(callTool) && !seenCalls.has(callA)
+    if (newCall && callA !== undefined) seenCalls.add(callA)
     let firstShape = !seenShapes.has(sh)
     seenShapes.add(sh)
     if (isExploratory && firstShape) {
@@ -232,7 +238,7 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
       else firstShape = false
     }
     const milestone = sh === "answer" || sh === "gitLand" || sh === "gapObservation" || sh === SHAPE.ACTIVITY_TEMPLATE || sh === SHAPE.SHAPE_SCHEMA
-    if (exo || firstShape || newTree || milestone) { lastRealSeq = Math.max(lastRealSeq, r.seq); lastSeq = Math.max(lastSeq, r.seq) }
+    if (exo || firstShape || newTree || newCall || milestone) { lastRealSeq = Math.max(lastRealSeq, r.seq); lastSeq = Math.max(lastSeq, r.seq) }
   }
   return { lastRealSeq, lastSeq }
 }
