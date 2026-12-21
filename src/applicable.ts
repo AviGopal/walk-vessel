@@ -17,7 +17,7 @@ const SHAPE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/, TARGET_ID_RE = /^[a-z][a-z0
 const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape) : String(e)
 const informs = (r: Row): boolean => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)
 const canon = (v: unknown): unknown => Array.isArray(v) ? v.map(canon) : typeof v === "object" && v !== null ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v
-const callKey = (shape: string, args: unknown): string => JSON.stringify([shape, canon(args)])
+export const callKey = (shape: string, args: unknown): string => JSON.stringify([shape, canon(args)])
 const argsOf = (p: Record<string, unknown>): Record<string, unknown> => { const { writer: _w, role: _r, type: _t, ...a } = p; return a }
 
 export type Skipped = { id: string; unserved: string[]; of?: "request" | "produce"; unbound?: string[]; against_refs?: string[] }

@@ -29,9 +29,25 @@ describe("walk-vessel distinct-call progress", () => {
       })
       return xs
     }
+    const mkHopArgsRows = (cmds: string[]): any[] => {
+      const xs: any[] = []
+      let q = 11
+      cmds.forEach((command, i) => {
+        const s = `sh-s-${i}`, c = `sh-c-${i}`
+        xs.push(
+          { id: s, seq: q++, shape: "selection", role: "walk", root: "r1", a: "call/bounded_shell", input_refs: ["r1"] },
+          { id: `sh-hs-${i}`, seq: q++, shape: "hop", phase: "started", kind: "call", role: "walk", root: "r1", selection_ref: s, call_id: c, pointer_type: "bounded_shell", args: { command, cwd: "/workspace" }, input_refs: ["r1"] },
+          { id: `sh-o-${i}`, seq: q++, shape: "boundedShellResult", role: "walk", root: "r1", selection_ref: s, call_id: c, input_refs: ["r1"] },
+          { id: `sh-he-${i}`, seq: q++, shape: "hop", phase: "ended", kind: "call", role: "walk", root: "r1", selection_ref: s, call_id: c, pointer_type: "bounded_shell", output_shape: "boundedShellResult", input_refs: ["r1"] },
+        )
+      })
+      return xs
+    }
     const fires = (rows: any[]): boolean =>
       stalls(shared, [{ root, rows }], [{ root: "r1" }], 200, Date.now()).some((r) => r.kind === "stall" && r.reason === "no_progress")
     expect(fires([root, ...mkRows(["a", "b", "c", "d", "e", "f"])])).toBe(false)
     expect(fires([root, ...mkRows(["a", "a", "a", "a", "a", "a"])])).toBe(true)
+    expect(fires([root, ...mkHopArgsRows(["cmd1", "cmd2", "cmd3", "cmd4", "cmd5", "cmd6"])])).toBe(false)
+    expect(fires([root, ...mkHopArgsRows(["cmd1", "cmd1", "cmd1", "cmd1", "cmd1", "cmd1"])])).toBe(true)
   })
 })

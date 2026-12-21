@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { type Seen, type Skipped, applicable, installsRepoOrWalk } from "./applicable"
+import { type Seen, type Skipped, applicable, callKey, installsRepoOrWalk } from "./applicable"
 import { type Cand, READ_AGAIN_MS, READ_WAIT_MS, type Row, declaredAnswers, declaredConsumes, declaredInputs, execute, loopCall, recordSkipped, shapeAnswers, stopped, withCapabilityScope, writeRow } from "./calls"
 import { SHAPE, VESSEL_ID } from "./config"
 import { type Post, draw, pick } from "./draw"
@@ -103,7 +103,7 @@ const logicalMoveKey = (o: { cand?: Cand; id?: string; kind?: string }, j: numbe
 }
 export const goalVectorOf = (root: Row | undefined, shared?: Row[], _epRows?: Row[]): Record<string, number> => {
   if (root === undefined) return {}; if (typeof root.goal_vector === "object" && root.goal_vector !== null && !Array.isArray(root.goal_vector)) return root.goal_vector as Record<string, number>
-  const g: Record<string, number> = {}; if (root.shape === "gap" || root.role === SHAPE.DETECTOR) g.gapObservation = 1
+  const g: Record<string, number> = {}; if (root.shape === "gap") g.gapObservation = 1; else if (root.role === SHAPE.DETECTOR) g.probeExpectation = 1
   const outSchema = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.role === SHAPE.OWNER && String(r.target) === SHAPE.OUTCOME && !r.variant).sort(bySeq).at(-1)
   for (const e of [outSchema?.evidence ?? []].flat()) { const sh = typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined; if (typeof sh === "string" && sh !== "") g[sh] = 1 }
   if (Object.keys(g).length === 0 && (root.role === SHAPE.PERSON || root.role === "operator")) g.answer = 1
@@ -203,10 +203,12 @@ const isExpShape = (s: string): boolean => /^(?:code\w+Result|fileContent|gitSta
 const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: number } => {
   const seenShapes = new Set<string>([String(root.shape)]), seenCommits = new Set<string>()
   const startedPtByCall = new Map<string, string>(), startedPtBySel = new Map<string, string>(), selAById = new Map<string, string>()
+  const startedArgsByCall = new Map<string, unknown>(), startedArgsBySel = new Map<string, unknown>()
   for (const r of mine) {
     if (r.shape === SHAPE.HOP && r.phase === "started" && typeof r.call_id === "string" && typeof r.pointer_type === "string") {
       startedPtByCall.set(r.call_id, r.pointer_type)
-      if (typeof r.selection_ref === "string") startedPtBySel.set(r.selection_ref, r.pointer_type)
+      if (r.args !== undefined) startedArgsByCall.set(r.call_id, r.args)
+      if (typeof r.selection_ref === "string") { startedPtBySel.set(r.selection_ref, r.pointer_type); if (r.args !== undefined) startedArgsBySel.set(r.selection_ref, r.args) }
     } else if (r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && typeof r.a === "string" && r.a.startsWith("call/")) {
       const tool = r.a.slice(5).split("@")[0] ?? ""
       if (tool) startedPtBySel.set(r.id, tool)
@@ -228,9 +230,14 @@ const progressOf = (mine: Row[], root: Row): { lastRealSeq: number; lastSeq: num
       ?? (typeof r.selection_ref === "string" ? startedPtBySel.get(r.selection_ref) : undefined)
     const callA = r.shape === SHAPE.SELECTION && r.role === SHAPE.WALK && typeof r.a === "string" && r.a.startsWith("call/") ? r.a
       : typeof r.selection_ref === "string" ? selAById.get(r.selection_ref) : undefined
+    const callArgs = (typeof r.call_id === "string" ? startedArgsByCall.get(r.call_id) : undefined)
+      ?? (typeof r.selection_ref === "string" ? startedArgsBySel.get(r.selection_ref) : undefined)
+      ?? (r.shape === SHAPE.SELECTION ? startedArgsBySel.get(r.id) : undefined)
+      ?? null
+    const callSig = callA !== undefined ? callKey(callA, callArgs) : undefined
     const isExploratory = !exo && !newTree && (isExpShape(sh) || (callTool !== undefined && isExpCall(callTool)))
-    const newCall = callA !== undefined && callTool !== undefined && !isExpCall(callTool) && !seenCalls.has(callA)
-    if (newCall && callA !== undefined) seenCalls.add(callA)
+    const newCall = callSig !== undefined && callTool !== undefined && !isExpCall(callTool) && !seenCalls.has(callSig)
+    if (newCall && callSig !== undefined) seenCalls.add(callSig)
     let firstShape = !seenShapes.has(sh)
     seenShapes.add(sh)
     if (isExploratory && firstShape) {
