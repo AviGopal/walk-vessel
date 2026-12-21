@@ -108,7 +108,8 @@ export const goalVectorOf = (root: Row | undefined, shared?: Row[], _epRows?: Ro
   for (const e of [outSchema?.evidence ?? []].flat()) { const sh = typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined; if (typeof sh === "string" && sh !== "") g[sh] = 1 }
   if (Object.keys(g).length === 0 && (root.role === SHAPE.PERSON || root.role === "operator")) g.answer = 1
   const cons = declaredConsumes(), ans = declaredAnswers()
-  const tpls = (shared ?? []).filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true), schs = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.retired !== true)
+  const rawTpls = (shared ?? []).filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true), supTpls = new Set(rawTpls.flatMap((t) => [t.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
+  const tpls = rawTpls.filter((r) => !supTpls.has(r.id)), schs = (shared ?? []).filter((r) => r.shape === SHAPE.SHAPE_SCHEMA && r.retired !== true)
   const callAnsShapes = [...new Set([...Object.values(ans), ...tpls.flatMap((t) => { const o = (t.sig as { out?: unknown } | undefined)?.out; return Array.isArray(o) ? o.map(String) : [] })])].filter(Boolean)
   for (let hop = 0; hop < 2; hop++) {
     if (cons) for (const [tool, list] of Object.entries(cons)) { const outW = g[ans[tool] ?? ""]; if (outW !== undefined) for (const c of list) if (Object.keys(c.binds).length > 0) g[c.shape] = Math.max(g[c.shape] ?? 0, outW * 0.6) }
@@ -164,7 +165,7 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   }
   const groups = [...byMove.values()], sc = (idxs: number[], mf: number, mp: number, uf: number, up: number) => { const fm = msScale(idxs, mf, mp), fu = usdScale(idxs, uf, up), v = idxs.map((j) => (boosts?.[j] ?? 1) * fm(j) * fu(j)); return v.some((x) => x !== 1) ? v : undefined }
   if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5), idleOf(its))]!
-  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0, 0.5), idleOf(g))]!)
+  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0.25, 0.5), idleOf(g))]!)
   return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5, 0.25, 0.5), idleOf(reps))]!
 }
 export const asEpisodes = (read: unknown): Episodes => Array.isArray(read) ? { shared: [], roots: read.length > 0 ? [{ root: read[0] as Row, rows: read as Row[] }] : [] } : (read as Episodes)

@@ -80,4 +80,45 @@ describe("channel retirement and latest-per-channel superseding", () => {
     const emptyModelARet = own({ shape: "channel", id: "ch-em-a-ret", calls: llm("", { tag: "a" }), retired: true }, 6)
     expect(await produceIds([root, schema, emptyModelA, emptyModelB, emptyModelARet])).toEqual(["produce/answer/ch-em-b"])
   })
+
+  test("[MUST-FAIL] spend.fallback_from cools down a failover channel for 360s while healthy siblings exist, and falls back if all channels fail over", async () => {
+    const { applicable } = await import("../src/applicable")
+    const now = 1_700_000_500_000
+    const chPrimary = own({ shape: "channel", id: "ch-pri", calls: llm("model/primary") }, 3)
+    const chFailover = own({ shape: "channel", id: "ch-fb", calls: llm("model/failover") }, 4)
+    const selFb = { shape: "selection", id: "sel-fb-1", seq: 5, role: "walk", root: "w1", a: "produce/answer/ch-fb" }
+    const recentT = new Date(now - 60_000).toISOString()
+    const expiredT = new Date(now - 400_000).toISOString()
+    const descFb = { shape: "request", id: "req-fb-1", seq: 6, role: "described", root: "w1", selection_ref: "sel-fb-1", t: recentT, none: "", spend: { model: "model/cheap", fallback_from: "model/failover" } }
+
+    const idsAt = async (pool: any[], at = now): Promise<string[]> =>
+      (await applicable(pool, [], at, { root: "w1" })).filter((c) => c.kind === "produce").map((c) => c.id).sort()
+
+    // While ch-pri is healthy, ch-fb cools down after fallback_from
+    expect(await idsAt([root, schema, chPrimary, chFailover, selFb, descFb])).toEqual(["produce/answer/ch-pri"])
+    // After 360_000ms cooldown expires, ch-fb is probed again automatically
+    expect(await idsAt([root, schema, chPrimary, chFailover, selFb, { ...descFb, t: expiredT }])).toEqual(["produce/answer/ch-fb", "produce/answer/ch-pri"])
+    // If all live channels have recent fallback_from, none are starved
+    const selPri = { shape: "selection", id: "sel-pri-1", seq: 7, role: "walk", root: "w1", a: "produce/answer/ch-pri" }
+    const failPri = { shape: "failure", id: "fail-pri-1", seq: 8, role: "walk", selection_ref: "sel-pri-1", t: recentT, status: 422, spend: { model: "model/cheap", fallback_from: "model/primary" } }
+    expect(await idsAt([root, schema, chPrimary, chFailover, selFb, descFb, selPri, failPri])).toEqual(["produce/answer/ch-fb", "produce/answer/ch-pri"])
+  })
+
+  test("[MUST-FAIL] activity_template supersedes retires unguarded predecessors, duplicate clones, and composite wrappers without spurious skips", async () => {
+    const { applicable } = await import("../src/applicable")
+    const gapHorizon = { shape: "gap", id: "g-hz", seq: 1, role: "detector", gap_id: "horizon:unmodeled:tcp-9479", status: "open", category: "unmodeled_horizon", kind: "tcp", target: "127.0.0.1:9479" }
+    const gapLanding = { shape: "gap", id: "g-ui", seq: 2, role: "detector", gap_id: "surface:perception:landing", status: "open", category: "surface_perception" }
+    const tBroad = { shape: "activity_template", id: "t-broad", seq: 3, role: "walk", sig: { in: ["gap"], out: ["fileContent"] }, calls: [{ shape: "fs_read", pointer: { path: "landing.ts" } }] }
+    const tBroadClone = { ...tBroad, id: "t-broad-clone", seq: 4 }
+    const tWrapper = { shape: "activity_template", id: "t-wrap", seq: 5, role: "walk", sig: { in: ["gap"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: "t-broad" } }] }
+    const tGuarded = { shape: "activity_template", id: "t-guarded", seq: 6, role: "walk", supersedes: ["t-broad"], sig: { in: ["gap"], out: ["fileContent"], where: [{ gap_id: "surface:perception:landing" }] }, calls: tBroad.calls }
+
+    const skHz: any[] = []
+    const candsHz = await applicable([gapHorizon, tBroad, tBroadClone, tWrapper, tGuarded], skHz, Date.now(), { root: "g-hz" })
+    expect(candsHz.filter((c) => c.kind === "run").map((c) => c.id)).toEqual([])
+    expect(skHz.some((s) => ["t-broad", "t-broad-clone", "t-wrap"].includes(s.id))).toBe(false)
+
+    const candsUi = await applicable([gapLanding, tBroad, tBroadClone, tWrapper, tGuarded], [], Date.now(), { root: "g-ui" })
+    expect(candsUi.filter((c) => c.kind === "run").map((c) => c.id)).toEqual(["run/t-guarded"])
+  })
 })

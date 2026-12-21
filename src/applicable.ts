@@ -34,13 +34,16 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const rawLiveCh = [...new Map(pool.filter((r) => r.shape === SHAPE.CHANNEL).sort(bySeq).map((r) => [chKey(r), r])).values()].filter((r) => r.retired !== true)
   const chServed = new Map(await Promise.all([...new Set(rawLiveCh.flatMap(chCallTypes))].map(async (t) => [t, await exists(t)] as const)))
   const liveCh = rawLiveCh.filter((c) => chCallTypes(c).every((t) => chServed.get(t) === true))
-  const coolUntilByCh = new Map<string, number>()
+  const fbOf = (r: Row): string => { const o = r.output as { spend?: { fallback_from?: unknown }; content?: { spend?: { fallback_from?: unknown } } } | undefined, v = (r.spend as { fallback_from?: unknown } | undefined)?.fallback_from ?? o?.spend?.fallback_from ?? o?.content?.spend?.fallback_from; return typeof v === "string" ? v.trim() : "" }
+  const coolUntilByCh = new Map<string, number>(), fbCoolByCh = new Map<string, number>()
   for (const f of pool) {
-    if (f.shape !== SHAPE.FAILURE || f.unserved !== "llm_completion") continue
     const exp = ts(f.t) + 360_000, chId = String(byId.get(String(f.selection_ref))?.a ?? "").split("/").at(-1) ?? ""
-    if (chId !== "" && Number.isFinite(exp) && exp > now) coolUntilByCh.set(chId, Math.max(coolUntilByCh.get(chId) ?? 0, exp))
+    if (chId === "" || !Number.isFinite(exp) || exp <= now) continue
+    if (f.shape === SHAPE.FAILURE && f.unserved === "llm_completion") coolUntilByCh.set(chId, Math.max(coolUntilByCh.get(chId) ?? 0, exp))
+    else if (fbOf(f) !== "") fbCoolByCh.set(chId, Math.max(fbCoolByCh.get(chId) ?? 0, exp))
   }
-  const channels = liveCh.filter((c) => !coolUntilByCh.has(c.id))
+  const nonCooling = liveCh.filter((c) => !coolUntilByCh.has(c.id)), primaryCh = nonCooling.filter((c) => !fbCoolByCh.has(c.id))
+  const channels = primaryCh.length > 0 ? primaryCh : nonCooling
   if (liveCh.length > 0 && channels.length === 0) {
     const minExp = Math.min(...liveCh.map((c) => coolUntilByCh.get(c.id) ?? Infinity))
     if (Number.isFinite(minExp)) note.nextRhythmAt = Math.min(note.nextRhythmAt ?? Infinity, minExp)
@@ -195,7 +198,12 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   if (lastDetWaitDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetWaitDoneSeq && !idleNow && (note.dues?.length ?? 0) === 0 && !hasNewOnDetAfter(lastDetWaitDoneSeq)) return []
   const lastDetRunDoneSeq = isDetNonGap ? pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a ?? "").startsWith(`${SHAPE.RUN}/`) && ended.has(x.id) && !failedSel.has(x.id) && onThisRoot(x)).reduce((m, x) => Math.max(m, x.seq), -1) : -1
   const detRunSettled = lastDetRunDoneSeq >= 0 && lastZeroOutcomeSeq < lastDetRunDoneSeq && !hasNewOnDetAfter(lastDetRunDoneSeq)
-  const activeTplsAll = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in))
+  const tplSigKey = (r: Row): string => JSON.stringify(canon({ sig: r.sig, calls: r.calls }))
+  const rawSupIds = new Set<string>(pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true).flatMap((r) => [r.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
+  const supTplKeys = new Set<string>(); for (const id of rawSupIds) { const old = byId.get(id); if (old?.shape === SHAPE.ACTIVITY_TEMPLATE) supTplKeys.add(tplSigKey(old)) }
+  const deadTplIds = new Set<string>(pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && (r.retired === true || rawSupIds.has(r.id) || supTplKeys.has(tplSigKey(r)) || isDecayedSchema(r))).map((r) => r.id))
+  for (let chg = true; chg;) { chg = false; for (const r of pool) if (r.shape === SHAPE.ACTIVITY_TEMPLATE && !deadTplIds.has(r.id) && Array.isArray(r.calls) && r.calls.some((c) => (c as Inner)?.shape === SHAPE.ACTIVITY_TEMPLATE && deadTplIds.has(String(((c as Inner).pointer as { template_ref?: unknown } | undefined)?.template_ref ?? "")))) { deadTplIds.add(r.id); chg = true } }
+  const activeTplsAll = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && !deadTplIds.has(r.id) && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in))
   const interpolateCands = awaitingOutcome || detRunSettled ? [] : (await Promise.all([...descByInput.entries()].sort(([a], [b]) => a.localeCompare(b)).map(async ([inShape, group]): Promise<Cand[]> => {
     const inRows = pool.filter((r) => r.shape === inShape && onThisRoot(r) && (note.root === undefined || rootRow === undefined || inShape !== rootRow.shape || r.id === note.root || sameGap(r)))
     if (inRows.length === 0) return []
@@ -328,7 +336,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
       : vs.map((v): Cand => ({ ...base, id: `${SHAPE.CALL}/${type}@${v}`, kind: SHAPE.CALL, pointer: { ...ptr, vessel_id: v }, vessel_id: v, ...extra }))
   }
   const producedTargets = new Set(schemas.map((s) => String(s.target)))
-  const byTplId = new Map(pool.filter((x) => x.shape === SHAPE.ACTIVITY_TEMPLATE).map((x) => [x.id, x]))
+  const byTplId = new Map(pool.filter((x) => x.shape === SHAPE.ACTIVITY_TEMPLATE && !deadTplIds.has(x.id)).map((x) => [x.id, x]))
   const tplRefOf = (c: Inner): string | undefined => { const ref = (c.pointer as { template_ref?: unknown } | undefined)?.template_ref; return typeof ref === "string" && ref.length > 0 ? ref : undefined }
   const walkTpl = (calls: Inner[], seenSet: ReadonlySet<string>, depth: number): { leaves: Inner[]; invalid: boolean; refs: Set<string> } => {
     const leaves: Inner[] = [], refsOut = new Set<string>(); let invalid = false
@@ -397,7 +405,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const scheduled = new Set(rhythms.keys())
   for (const [t, r] of [...rhythms]) if (r.retired === true || !((typeof r.every_rows === "number" && r.every_rows >= 1) || (typeof r.every_ms === "number" && r.every_ms >= 1))) rhythms.delete(t)
   const due = (t: Row): boolean => rhythmDueOf(rhythms.get(t.id), pool.filter((x) => x.shape === SHAPE.SELECTION && String(x.a) === `${SHAPE.RUN}/${t.id}`))
-  const templates = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in) && (!scheduled.has(r.id) ? stabilityOk : due(r)) && (r.sig as { in: string[] }).in.every((x) => have.has(x)))
+  const templates = pool.filter((r) => r.shape === SHAPE.ACTIVITY_TEMPLATE && r.retired !== true && (scheduled.has(r.id) || !deadTplIds.has(r.id)) && typeof r.sig === "object" && r.sig !== null && Array.isArray((r.sig as { in?: unknown }).in) && (!scheduled.has(r.id) ? stabilityOk : due(r)) && (r.sig as { in: string[] }).in.every((x) => have.has(x)))
   const walked = templates.map((r) => walkTpl(r.calls as Inner[], new Set([r.id]), 0))
   const unserved = await Promise.all(templates.map(async (_r, i) => {
     const { leaves, invalid } = walked[i], shapes = [...new Set(leaves.map((c) => c.shape))], srv = await Promise.all(shapes.map(exists))
