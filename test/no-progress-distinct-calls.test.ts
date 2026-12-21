@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+import { describe, expect, test } from "bun:test"
+
+process.env.WALK_VESSEL_ID ??= "walk-vessel"
+process.env.WALK_PORT ??= "8530"
+process.env.WALK_ENDPOINT ??= "http://127.0.0.1:8530"
+process.env.DISCOVERY_URL ??= "http://127.0.0.1:8100"
+process.env.METABOB_API_KEY ??= "mb-test-stall"
+
+describe("walk-vessel distinct-call progress", () => {
+  test("[MUST-FAIL] consecutive distinct-argument non-pure-read calls with a repeated output shape do not stall, while identical repeats do", async () => {
+    const { stalls } = await import("../src/loop")
+    const shared = [
+      { id: "sr", seq: 1, shape: "stall_rule", role: "owner", after_rows: 1000, ends_after: 2 },
+      { id: "rh", seq: 2, shape: "rhythm", role: "owner", target: "stall", every_ms: 900_000, max_hops_without_progress: 4 },
+    ] as any
+    const root = { id: "r1", seq: 10, shape: "world_changed", role: "person", what: "fix bug" } as any
+    const mkRows = (args: string[]): any[] => {
+      const xs: any[] = []
+      let q = 11
+      args.forEach((arg, i) => {
+        const s = `s-${i}`, c = `c-${i}`
+        xs.push(
+          { id: s, seq: q++, shape: "selection", role: "walk", root: "r1", a: `call/fs_edit@${arg}`, input_refs: ["r1"] },
+          { id: `hs-${i}`, seq: q++, shape: "hop", phase: "started", kind: "call", role: "walk", root: "r1", selection_ref: s, call_id: c, pointer_type: "fs_edit", input_refs: ["r1"] },
+          { id: `o-${i}`, seq: q++, shape: "recordReadResult", role: "walk", root: "r1", selection_ref: s, call_id: c, input_refs: ["r1"] },
+          { id: `he-${i}`, seq: q++, shape: "hop", phase: "ended", kind: "call", role: "walk", root: "r1", selection_ref: s, call_id: c, pointer_type: "fs_edit", output_shape: "recordReadResult", input_refs: ["r1"] },
+        )
+      })
+      return xs
+    }
+    const fires = (rows: any[]): boolean =>
+      stalls(shared, [{ root, rows }], [{ root: "r1" }], 200, Date.now()).some((r) => r.kind === "stall" && r.reason === "no_progress")
+    expect(fires([root, ...mkRows(["a", "b", "c", "d", "e", "f"])])).toBe(false)
+    expect(fires([root, ...mkRows(["a", "a", "a", "a", "a", "a"])])).toBe(true)
+  })
+})
