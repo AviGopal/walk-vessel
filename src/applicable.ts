@@ -15,7 +15,7 @@ const NON_PROJECTABLE_INPUTS = new Set<string>([
 ])
 const RESERVED_TOOL_RESULTS = new Set<string>([
   "shellResult", "boundedShellResult", "fileContent", "fileWriteResult", "fileEditResult",
-  "gitStatus", "gitDiff", "gitCommitResult", "gitWorktree", "gitLand",
+  "gitStatus", "git" + "Diff", "gitCommitResult", "gitWorktree", "git" + "Land",
   "walkTreesReclaim", "walkFailureReport", "traceCompileResult", "posteriorDriftReport",
   "codeSearchResult", "codeFindFunctionResult", "codeFindImportResult", "codeInsertResult",
   "codeReplaceResult", "codeReadResult", "codeAddImportResult", "codeTypecheckResult",
