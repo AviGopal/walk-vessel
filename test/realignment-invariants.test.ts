@@ -770,4 +770,34 @@ describe("realignment invariants in walk-vessel", () => {
     expect(capCalls).toBeGreaterThanOrEqual(2)
     expect(opts2.some((o) => o.cand.id === "run/tpl-cap-0")).toBe(false)
   })
+
+  test("external non-reserved tool answer shapes are eligible open projection inputs for produce/interpolate while remaining excluded as targets", async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const { pointer } = JSON.parse(String(init?.body)) as { pointer: Record<string, any> }
+      if (pointer.type === "vesselCapability") return Response.json({ content: { vessels: [{ vesselId: "v1" }] } })
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch
+    const { applicable } = await import("../src/applicable")
+    const ch = { shape: "channel", id: "ch1", seq: 1, role: "owner", calls: [{ pointer: { type: "llm_completion", model: "m1" } }] }
+    const extSchema = { shape: "shape_schema", id: "ss-ext-feed", seq: 2, role: "described", target: "summary_digest", inputs: ["hz_feedOut"] }
+    const reservedSchema = { shape: "shape_schema", id: "ss-res-file", seq: 3, role: "described", target: "file_digest", inputs: ["fileContent"] }
+    const invalidTargetSchema = { shape: "shape_schema", id: "ss-inv-tgt", seq: 4, role: "described", target: "hz_feedOut", inputs: ["custom_input"] }
+    const gap = { shape: "gap", id: "g1", seq: 10, role: "detector", gap_id: "test-gap", status: "open", repo: "walk-vessel" }
+    const feedRow = { shape: "hz_feedOut", id: "feed-1", seq: 11, role: "walk", root: gap.id, content: "sample articles" }
+    const fileRow = { shape: "fileContent", id: "fc-1", seq: 12, role: "walk", root: gap.id, content: "sample file" }
+    const customRow = { shape: "custom_input", id: "ci-1", seq: 13, role: "walk", root: gap.id, val: 123 }
+    const answers = { hz_feed: "hz_feedOut", file_read: "fileContent" }
+
+    const cands = await applicable(
+      [ch, extSchema, reservedSchema, invalidTargetSchema, gap, feedRow, fileRow, customRow],
+      [],
+      Date.now(),
+      { root: gap.id, shared: new Set([ch.id, extSchema.id, reservedSchema.id, invalidTargetSchema.id]) },
+      answers,
+    )
+
+    expect(cands.some((c) => c.id === "produce/interpolate/hz_feedOut/ch1")).toBe(true)
+    expect(cands.some((c) => c.id === "produce/interpolate/fileContent/ch1")).toBe(false)
+    expect(cands.some((c) => c.id === "produce/interpolate/custom_input/ch1")).toBe(false)
+  })
 })

@@ -13,6 +13,14 @@ const NON_PROJECTABLE_INPUTS = new Set<string>([
   "shapeDescriptions", "shapeProducers", "vesselCapability", "vesselEndpoint", "vesselHealth", "vesselList", "vesselRegistry",
   "cwd", "event_ref", "string", "number", "integer", "boolean", "object", "array", "null", "undefined", "pool", "repo", "evidence_refs", "commit_message",
 ])
+const RESERVED_TOOL_RESULTS = new Set<string>([
+  "shellResult", "boundedShellResult", "fileContent", "fileWriteResult", "fileEditResult",
+  "gitStatus", "gitDiff", "gitCommitResult", "gitWorktree", "gitLand",
+  "walkTreesReclaim", "walkFailureReport", "traceCompileResult", "posteriorDriftReport",
+  "codeSearchResult", "codeFindFunctionResult", "codeFindImportResult", "codeInsertResult",
+  "codeReplaceResult", "codeReadResult", "codeAddImportResult", "codeTypecheckResult",
+  "webSearchResult", "scriptRunResult", "recordReadResult", "recordSummary", "posteriorResult",
+])
 const SHAPE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{1,63}$/, TARGET_ID_RE = /^[a-z][a-z0-9_]{2,63}$/, HEX_ID_RE = /^[0-9a-f]{16,}$/i
 const shapeOf = (e: unknown): string => typeof e === "object" && e !== null ? String((e as { shape?: unknown }).shape) : String(e)
 const informs = (r: Row): boolean => r.shape === SHAPE.HOP && r.phase === ENDED && (r.kind === SHAPE.CALL || r.kind === SHAPE.RUN)
@@ -184,7 +192,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
   const declined = lastReq !== undefined && !callable(lastReq) && typeof lastReq.none === "string" && lastReq.none.trim() !== "" && lastReq.seq > lastZeroOutcomeSeq && !hasNewAfterLastReq
   const declinedSeq = declined ? lastReq.seq : -1
   const descByInput = new Map<string, Row[]>(), ansSet = new Set(Object.values(answers)), ownerTargets = new Set(schemas.filter((s) => s.role === SHAPE.OWNER).map((s) => String(s.target)))
-  const isValidOpenInput = (sh: string): boolean => SHAPE_ID_RE.test(sh) && !HEX_ID_RE.test(sh) && !NON_PROJECTABLE_INPUTS.has(sh) && !ownerTargets.has(sh) && !(vocab && sh in vocab) && !ansSet.has(sh)
+  const isValidOpenInput = (sh: string): boolean => SHAPE_ID_RE.test(sh) && !HEX_ID_RE.test(sh) && !NON_PROJECTABLE_INPUTS.has(sh) && !ownerTargets.has(sh) && !(vocab && sh in vocab) && !RESERVED_TOOL_RESULTS.has(sh)
   const isValidOpenTarget = (tgt: string): boolean => TARGET_ID_RE.test(tgt) && !NON_PROJECTABLE_INPUTS.has(tgt) && !ownerTargets.has(tgt) && tgt !== "world_changed" && !(vocab && tgt in vocab) && !ansSet.has(tgt)
   for (const s of ready) {
     const tgt = typeof s.target === "string" ? s.target.trim() : ""
