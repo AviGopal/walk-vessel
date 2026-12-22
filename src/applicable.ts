@@ -328,7 +328,7 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     }
     return m
   }, lastZeroOutcomeSeq)
-  const answeredReadByKey = new Map<string, number>()
+  const answeredReadEntriesByPt = new Map<string, Array<{ key: string; seq: number }>>()
   for (const h of pool.filter((r) => r.shape === SHAPE.HOP && r.phase === ENDED && r.kind === SHAPE.CALL && !anyFailedSels.has(String(r.selection_ref)) && !anyFailedCallIds.has(String(r.call_id))).sort(bySeq)) {
     if (h.seq <= lastStateChangeSeq) continue
     const st = startedOf.get(String(h.call_id))
@@ -336,7 +336,16 @@ export const applicable = (pool: Row[], skipped: Skipped[] = [], now = Date.now(
     const sel = byId.get(String(h.selection_ref)), req = sel?.from ? byId.get(String(sel.from)) : undefined
     const ptr = (req?.pointer ?? {}) as Record<string, unknown>
     const rawArgs = Object.keys(ptr).length > 0 ? argsOf(ptr) : (st?.args as Record<string, unknown> | undefined)
-    if (rawArgs !== undefined && isReadCall(pt, rawArgs)) answeredReadByKey.set(callKey(pt, rawArgs), h.seq)
+    if (rawArgs !== undefined && isReadCall(pt, rawArgs)) {
+      const entries = answeredReadEntriesByPt.get(pt) ?? []
+      entries.push({ key: callKey(pt, rawArgs), seq: h.seq })
+      if (entries.length > 5) entries.shift()
+      answeredReadEntriesByPt.set(pt, entries)
+    }
+  }
+  const answeredReadByKey = new Map<string, number>()
+  for (const entries of answeredReadEntriesByPt.values()) {
+    for (const entry of entries) answeredReadByKey.set(entry.key, entry.seq)
   }
   const servedDetector = (u: string | undefined) => (x: Row): boolean => u !== undefined && x.role === SHAPE.DETECTOR && typeof x.served === "string" && x.served === u
   const stateChanged = (x: Row): boolean => {

@@ -79,6 +79,22 @@ describe("walk-vessel distinct-call progress", () => {
       const cands2 = await applicable([root, req1, sel1, hs1, he1, selEdit, hsEdit, heEdit, reqAfter], sk2, Date.now(), { root: "g1" })
       expect(cands2.filter((c) => c.kind === "call").map((c) => c.id)).toEqual(["call/bounded_shell"])
       expect(sk2).toHaveLength(0)
+
+      // Sliding window: after 5 newer answered reads of the same pointer_type, an earlier read is eligible again
+      const readPool: any[] = [root, req1, sel1, hs1, he1]
+      let seq = 11
+      for (let i = 1; i <= 5; i++) {
+        const rq = { id: `rq_w_${i}`, seq: seq++, shape: "request", role: "described", root: "g1", pointer: { type: "bounded_shell", command: `echo ${i}`, cwd: "/w" } }
+        const sl = { id: `sl_w_${i}`, seq: seq++, shape: "selection", role: "walk", root: "g1", from: rq.id, a: "call/bounded_shell" }
+        const hs = { id: `hs_w_${i}`, seq: seq++, shape: "hop", phase: "started", kind: "call", role: "walk", selection_ref: sl.id, call_id: `c_w_${i}`, pointer_type: "bounded_shell", args: { command: `echo ${i}`, cwd: "/w" } }
+        const he = { id: `he_w_${i}`, seq: seq++, shape: "hop", phase: "ended", kind: "call", role: "walk", selection_ref: sl.id, call_id: `c_w_${i}`, pointer_type: "bounded_shell", output: { shape: "boundedShellResult", exit_code: 0 } }
+        readPool.push(rq, sl, hs, he)
+      }
+      const reqEvicted = { id: "rq_evicted", seq: seq++, shape: "request", role: "described", root: "g1", pointer: { type: "bounded_shell", command: "grep -rn EXEC_TIMEOUT_MS src/", cwd: "/w" } }
+      const sk3: any[] = []
+      const cands3 = await applicable([...readPool, reqEvicted], sk3, Date.now(), { root: "g1" })
+      expect(cands3.filter((c) => c.kind === "call").map((c) => c.id)).toEqual(["call/bounded_shell"])
+      expect(sk3).toHaveLength(0)
     } finally {
       globalThis.fetch = origFetch
     }
