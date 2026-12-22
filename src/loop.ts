@@ -165,7 +165,7 @@ export const choose = (seed: number, options: Array<{ root: string; cand?: Cand;
   }
   const groups = [...byMove.values()], sc = (idxs: number[], mf: number, mp: number, uf: number, up: number) => { const fm = msScale(idxs, mf, mp), fu = usdScale(idxs, uf, up), v = idxs.map((j) => (boosts?.[j] ?? 1) * fm(j) * fu(j)); return v.some((x) => x !== 1) ? v : undefined }
   if (groups.length === its.length) return its[draw(seed, its.map((j) => posts[j]!), sc(its, 0.35, 0.5, 0.25, 0.5), idleOf(its))]!
-  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0, 1, 0.25, 0.5), idleOf(g))]!)
+  const reps = groups.map((g, gi) => g.length === 1 ? g[0]! : g[draw((seed ^ Math.imul(gi + 1, 0x9e3779b9)) >>> 0, g.map((j) => posts[j]!), sc(g, 0.35, 0.5, 0.25, 0.5), idleOf(g))]!)
   return reps[draw(seed, reps.map((j) => posts[j]!), sc(reps, 0.35, 0.5, 0.25, 0.5), idleOf(reps))]!
 }
 export const asEpisodes = (read: unknown): Episodes => Array.isArray(read) ? { shared: [], roots: read.length > 0 ? [{ root: read[0] as Row, rows: read as Row[] }] : [] } : (read as Episodes)
