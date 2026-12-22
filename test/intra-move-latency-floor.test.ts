@@ -38,13 +38,15 @@ describe("intra-move latency floor for sibling channels", () => {
     ]
 
     let slowWins = 0
-    const draws = 100
+    const draws = 200
     for (let s = 1; s <= draws; s++) {
-      const i = choose(s * 7919 + 13, opts as any, degradedPosts)
+      const i = choose(s, opts as any, degradedPosts)
       if (i === 0) slowWins++
     }
 
-    expect(slowWins / draws).toBeGreaterThan(0.15)
+    // On base with zero-floor linear scaling ((15/106)^1 ~ 0.1415), slow channel wins <20% (39/200).
+    // With 0.35-floored sqrt scaling (max(0.35, sqrt(15/106)) ~ 0.376), slow channel wins >40% (95/200).
+    expect(slowWins / draws).toBeGreaterThan(0.35)
 
     const equalPosts = [
       { alpha: 2.4, beta: 1, ms: 135_000 },
@@ -52,7 +54,7 @@ describe("intra-move latency floor for sibling channels", () => {
     ]
     let fastWins = 0
     for (let s = 1; s <= draws; s++) {
-      const i = choose(s * 1319 + 17, opts as any, equalPosts)
+      const i = choose(s, opts as any, equalPosts)
       if (i === 1) fastWins++
     }
     expect(fastWins / draws).toBeGreaterThan(0.8)
