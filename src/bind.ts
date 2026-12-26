@@ -61,16 +61,16 @@ export const bind = (value: unknown, scope: Scope): Bound => {
   return { value: walk(value), sources, unbound }
 }
 
-const ALLOWED_BIND_ROLES = new Set(["walk", "owner", "detector", "described", "person"])
+const ALLOWED_BIND_ROLES = new Set(["walk", "owner", "detector", "described", "person", "operator"])
 const matchPoolRow = (poolById: Map<string, Row>, root: string, walk: string) => (r: Row): boolean => {
   if (typeof r.r === "number" && r.r === 0) return false
   if (r.id === root) return true
-  if (r.role === "owner") return true
+  if (r.role === "owner" || (r.role === "detector" && r.shared_condition === true && r.root === undefined)) return true
   if (typeof r.role === "string" && !ALLOWED_BIND_ROLES.has(r.role)) return false
   if (r.role === "walk" && !(r.writer === walk && typeof r.call_id === "string")) return false
   const refs = [r.input_refs].flat().map(String)
   if (r.root === root || refs.includes(root)) return true
-  if (r.role === "person") {
+  if (r.role === "person" || r.role === "operator") {
     return refs.some((id) => { const t = poolById.get(id); return t !== undefined && (t.root === root || [t.input_refs].flat().map(String).includes(root)) })
   }
   return false
